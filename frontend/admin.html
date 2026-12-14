@@ -226,6 +226,7 @@ input[type=color]{width:32px;height:28px;border:1px solid var(--border);border-r
     <button class="tab-btn" onclick="switchTab('symbols')">📋 심볼 목록</button>
     <button class="tab-btn" onclick="switchTab('bbmap')">📈 BB 위치 맵</button>
     <button class="tab-btn" onclick="switchTab('watchlist')">⭐ Watchlist 스캔</button>
+    <button class="tab-btn" onclick="switchTab('judgment')">🎯 판단 파라미터</button>
   </div>
 
   <!-- ══════════════════════════════════════ -->
@@ -470,6 +471,117 @@ input[type=color]{width:32px;height:28px;border:1px solid var(--border);border-r
 
   </div>
 
+  <!-- ══════════════════════════════════════ -->
+  <!-- 탭5: 판단 파라미터 · 채점 · 보정 -->
+  <!-- ══════════════════════════════════════ -->
+  <div id="tab-judgment" class="tab-panel" style="display:none">
+
+    <div class="section">
+      <div class="section-title">🎯 판단 파라미터 <span class="badge" id="jg-version">v-</span>
+        <button class="btn btn-blue btn-sm" onclick="jgLoadParams()" style="margin-left:auto">↻ 새로고침</button></div>
+      <div class="jg-note">값을 바꾸면 이유와 함께 변경 이력에 남고, 그 뒤에 적는 주간·일일 기록에는 새 버전이 붙습니다.
+        보정 제안은 아래 "보정" 칸에서 보고, 원장님이 승인한 것만 적용됩니다. <b>채점 기준</b>(압축·확대 적중 경계)은 제안 대상이 아닙니다.</div>
+      <div class="tbl-wrap"><table class="tbl jg-tbl">
+        <thead><tr><th>구분</th><th>파라미터</th><th>값</th><th>범위 · 스텝</th><th>설명</th><th></th></tr></thead>
+        <tbody id="jg-params-tbody"><tr><td colspan="6" class="loading">로딩 중...</td></tr></tbody>
+      </table></div>
+      <div class="form-msg" id="jg-params-msg"></div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">📅 1층 주간 국면 (월요일 장 전)</div>
+      <div class="add-form">
+        <div class="jg-warn">⚠ 버그 영향: Put Wall 카드(m)·Flip Zone 카드는 풋 델타 버그로 틀어질 수 있어요. 풋 OI 피크는 원값, G는 히트맵 G(GEX Flip)를 넣으세요.
+          Live 탭 0DTE 값은 주간 국면에 쓰지 않습니다. 그런 값을 썼다면 아래 체크 → 보정 계산에서 따로 빠집니다.</div>
+        <div class="form-row">
+          <div class="form-group"><label>주 (월요일)</label><input class="form-input mid" type="date" id="jw-week"></div>
+          <div class="form-group"><label>현재가</label><input class="form-input sm" id="jw-spot"></div>
+          <div class="form-group"><label>G (GEX Flip)</label><input class="form-input sm" id="jw-g"></div>
+          <div class="form-group"><label>가중 GEX</label><input class="form-input sm" id="jw-gex"></div>
+          <div class="form-group"><label>전주 가중 GEX</label><input class="form-input sm" id="jw-gexprev"></div>
+          <div class="form-group"><label>월간 만기까지(일)</label><input class="form-input sm" id="jw-dte"></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>VIX 종가 (오래된→최근, 쉼표)</label><input class="form-input" style="width:320px" id="jw-vix" placeholder="17.0, 16.6, 16.1, 15.9, 15.5, 15.2"></div>
+          <div class="form-group"><label>최근 FOMC·CPI (며칠 전)</label><input class="form-input sm" id="jw-ago"></div>
+          <div class="form-group"><label>다음 이벤트 (며칠 뒤)</label><input class="form-input sm" id="jw-next"></div>
+          <div class="form-group"><label>풋 IV 변화</label><input class="form-input sm" id="jw-putivchg" placeholder="0.01"></div>
+          <label class="jg-chk"><input type="checkbox" id="jw-below"> 최근 G 아래에 있었음</label>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>가중 바나</label><input class="form-input sm" id="jw-vanna"></div>
+          <div class="form-group"><label>예상 IV 변화(±)</label><input class="form-input sm" id="jw-ivexp" placeholder="-0.02"></div>
+          <div class="form-group"><label>OTM 풋 IV</label><input class="form-input sm" id="jw-otm"></div>
+          <div class="form-group"><label>ATM IV</label><input class="form-input sm" id="jw-atm"></div>
+          <div class="form-group"><label>콜월 M</label><input class="form-input sm" id="jw-cw"></div>
+          <div class="form-group"><label>풋 OI 피크</label><input class="form-input sm" id="jw-pp"></div>
+        </div>
+        <div class="form-row">
+          <label class="jg-chk"><input type="checkbox" id="jw-f-pw"> Put Wall 카드 값 사용</label>
+          <label class="jg-chk"><input type="checkbox" id="jw-f-fz"> Flip Zone 카드 값 사용</label>
+          <label class="jg-chk"><input type="checkbox" id="jw-f-0d"> Live 탭 0DTE 값 사용</label>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>확정 국면</label>
+            <select class="form-select" id="jw-final"><option value="">규칙대로</option><option value="compression">압축</option>
+              <option value="release">해제</option><option value="expansion">확대</option><option value="reversion">되돌림</option></select></div>
+          <div class="form-group"><label>메모</label><input class="form-input" style="width:320px" id="jw-notes"></div>
+          <button class="btn btn-blue" onclick="jgWeekly(false)">미리보기</button>
+          <button class="btn btn-green" onclick="jgWeekly(true)">저장</button>
+        </div>
+        <div id="jw-result" class="jg-result"></div>
+      </div>
+      <div class="tbl-wrap" style="margin-top:12px"><table class="tbl jg-tbl">
+        <thead><tr><th>주</th><th>규칙</th><th>확정</th><th>바나</th><th>버전</th><th>실현 비율</th><th>결과 / 채점 (고가·저가·종가·VIX 종가)</th></tr></thead>
+        <tbody id="jw-tbody"><tr><td colspan="7" class="loading">-</td></tr></tbody>
+      </table></div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">📝 2층 일일 조건부 시나리오 (최대 3개)</div>
+      <div class="add-form">
+        <div class="form-row"><div class="form-group"><label>날짜</label><input class="form-input mid" type="date" id="jd-date"></div></div>
+        <div id="jd-rows"></div>
+        <div class="form-row"><button class="btn btn-green" onclick="jgDaily()">저장</button></div>
+        <div class="form-msg" id="jd-msg"></div>
+      </div>
+      <div class="tbl-wrap" style="margin-top:12px;max-height:420px;overflow-y:auto"><table class="tbl jg-tbl">
+        <thead><tr><th>날짜</th><th>#</th><th>국면</th><th>조건 → 예상</th><th>확신도</th><th>버전</th><th>결과</th></tr></thead>
+        <tbody id="jd-tbody"><tr><td colspan="7" class="loading">-</td></tr></tbody>
+      </table></div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">🚨 일별 판독값과 트리거 (장 마감 후)</div>
+      <div class="add-form">
+        <div class="form-row">
+          <div class="form-group"><label>날짜</label><input class="form-input mid" type="date" id="jt-date"></div>
+          <div class="form-group"><label>종가</label><input class="form-input sm" id="jt-close"></div>
+          <div class="form-group"><label>G</label><input class="form-input sm" id="jt-g"></div>
+          <div class="form-group"><label>VIX 종가</label><input class="form-input sm" id="jt-vix"></div>
+          <div class="form-group"><label>가중 GEX</label><input class="form-input sm" id="jt-gex"></div>
+          <div class="form-group"><label>풋 OI 피크</label><input class="form-input sm" id="jt-pp"></div>
+          <button class="btn btn-green" onclick="jgDay()">저장</button>
+        </div>
+        <div class="form-msg" id="jt-msg"></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">🔧 보정 (제안만, 적용은 승인 후)
+        <button class="btn btn-purple btn-sm" onclick="jgCalibrate()" style="margin-left:auto">보정 계산</button></div>
+      <div id="jc-out" class="jg-note">채점된 주가 쌓이면 여기서 파라미터별 적중률과 제안을 봅니다.</div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">🕘 변경 이력 <button class="btn btn-blue btn-sm" onclick="jgHistory()" style="margin-left:auto">↻</button></div>
+      <div class="tbl-wrap"><table class="tbl jg-tbl">
+        <thead><tr><th>버전</th><th>시각</th><th>파라미터</th><th>변경</th><th>출처</th><th>이유</th></tr></thead>
+        <tbody id="jh-tbody"><tr><td colspan="6" class="loading">-</td></tr></tbody>
+      </table></div>
+    </div>
+  </div>
+
 </div>
 
 <script>
@@ -525,7 +637,7 @@ async function reloadStats() {
 // 탭
 // ════════════════════════════════════════════
 function switchTab(name) {
-  const tabs = ['groups', 'symbols', 'bbmap', 'watchlist'];
+  const tabs = ['groups', 'symbols', 'bbmap', 'watchlist', 'judgment'];
   document.querySelectorAll('.tab-btn').forEach((b, i) => {
     b.classList.toggle('active', tabs[i] === name);
   });
@@ -535,6 +647,7 @@ function switchTab(name) {
   });
   const panel = document.getElementById('tab-' + name);
   if (panel) { panel.classList.add('active'); panel.style.display = 'block'; }
+  if (name === 'judgment') jgInit();
   if (name === 'watchlist') {
     loadWatchlistScanStatus();
     loadWatchlistActive();
@@ -1397,6 +1510,253 @@ async function createGroupFromEtf() {
   await loadGroups();
   loadSymbols(); reloadStats();
   setTimeout(closeEtfGroupModal, 1500);
+}
+</script>
+<style>
+.jg-note{font-size:12px;color:var(--text2);line-height:1.7;margin-bottom:10px}
+.jg-warn{font-size:12px;color:var(--yellow);line-height:1.6;margin-bottom:12px}
+.jg-chk{font-size:12px;color:var(--text2);display:flex;align-items:center;gap:5px}
+.jg-result{font-size:12px;color:var(--text2);line-height:1.7;margin-top:8px;white-space:pre-wrap}
+.jg-tbl td{font-size:12px}
+.jg-tbl .form-input{padding:4px 6px;font-size:12px}
+.jg-role{font-size:10px;padding:1px 6px;border-radius:3px;background:var(--bg3);color:var(--text3)}
+.jg-role.replay{color:var(--blue)}.jg-role.scoring{color:var(--orange)}
+.jg-card{background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:10px;font-size:12px;color:var(--text2);line-height:1.7}
+.jg-ok{color:var(--green)}.jg-bad{color:var(--red)}
+</style>
+<script>
+// ════════════════════════════════════════════
+// 판단 파라미터 · 채점 · 보정 (/api/admin/judgment/*)
+// ════════════════════════════════════════════
+const JG = '/api/admin/judgment';
+const JG_REGIME = { compression: '압축', release: '해제', expansion: '확대', reversion: '되돌림' };
+const JG_GROUP = { regime: '주간 국면', trigger: '트리거', vanna: '바나 관문', scoring: '채점 기준' };
+const JG_ROLE = { replay: '보정 대상', diagnostic: '진단만', scoring: '제안 안 함' };
+const JG_OUT = { hit: '적중', partial: '부분', miss: '빗나감', not_triggered: '미발동' };
+const JG_CONF = { low: '낮음', medium: '보통', high: '높음' };
+const JG_STATUS = { suggest: '제안 있음', no_improvement: '개선 없음', insufficient_data: '표본 부족', cooldown: '냉각기간', locked: '잠김', diagnostic: '진단만' };
+let jgParams = [];
+
+const jgEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const jgNum = id => { const v = document.getElementById(id).value.trim(); return v === '' ? null : Number(v); };
+const jgPct = x => (x == null ? '–' : Math.round(x * 100) + '%');
+const jgRate = w => (!w || !w.n ? '–' : `${jgPct(w.rate)} (${jgPct(w.lo)}~${jgPct(w.hi)}, n=${w.n})`);
+function jgMsg(id, text, ok) { const el = document.getElementById(id); el.textContent = text; el.className = 'form-msg ' + (ok ? 'ok' : 'err'); }
+
+function jgInit() {
+  const today = new Date().toISOString().slice(0, 10);
+  ['jd-date', 'jt-date'].forEach(id => { if (!document.getElementById(id).value) document.getElementById(id).value = today; });
+  const rows = document.getElementById('jd-rows');
+  if (!rows.children.length) {
+    rows.innerHTML = [1, 2, 3].map(i => `
+      <div class="form-row">
+        <div class="form-group"><label>${i}. 조건</label><input class="form-input wide" id="jd-c${i}" placeholder="${['676~686 안', '686 위 30분 유지', '676 아래'][i - 1]}"></div>
+        <div class="form-group"><label>예상 (딜러 행동 → 결과)</label><input class="form-input" style="width:260px" id="jd-e${i}"></div>
+        <div class="form-group"><label>무효 조건</label><input class="form-input mid" id="jd-x${i}"></div>
+        <div class="form-group"><label>확신도</label><select class="form-select" id="jd-f${i}"><option value="low">낮음</option><option value="medium" selected>보통</option><option value="high">높음</option></select></div>
+        <label class="jg-chk"><input type="checkbox" id="jd-v${i}"> 바나 사용</label>
+        <label class="jg-chk"><input type="checkbox" id="jd-b${i}"> 0DTE·버그 값 사용</label>
+      </div>`).join('');
+  }
+  jgLoadParams(); jgLoadWeeks(); jgLoadDaily(); jgHistory();
+}
+
+async function jgLoadParams() {
+  const d = await api('GET', JG + '/params');
+  const tb = document.getElementById('jg-params-tbody');
+  if (d.error) { tb.innerHTML = `<tr><td colspan="6" class="jg-bad">${jgEsc(d.error)}</td></tr>`; return; }
+  jgParams = d.params;
+  document.getElementById('jg-version').textContent = 'v' + d.version;
+  tb.innerHTML = d.params.map(p => `
+    <tr>
+      <td>${JG_GROUP[p.group]}<br><span class="jg-role ${p.role}">${JG_ROLE[p.role]}</span></td>
+      <td><b>${jgEsc(p.label)}</b><br><span style="color:var(--text3);font-family:var(--mono)">${p.key}</span></td>
+      <td><input class="form-input sm" id="jp-${p.key}" value="${p.value}"> ${jgEsc(p.unit)}${p.is_default ? '' : ' <span class="jg-role">기본 ' + p.default + '</span>'}</td>
+      <td style="font-family:var(--mono)">${p.min}~${p.max} · ${p.step}</td>
+      <td style="max-width:360px">${jgEsc(p.desc)}</td>
+      <td style="white-space:nowrap"><button class="btn btn-blue btn-sm" onclick="jgSetParam('${p.key}')">변경</button>
+        ${p.is_default ? '' : `<button class="btn btn-sm" onclick="jgResetParam('${p.key}')">기본값</button>`}</td>
+    </tr>`).join('');
+}
+
+async function jgSetParam(key, value, suggestion) {
+  const v = value ?? Number(document.getElementById('jp-' + key).value);
+  const reason = prompt(`${key} → ${v}\n바꾸는 이유 (이력에 남음):`, suggestion ? '보정 제안 승인: ' + suggestion.summary : '');
+  if (!reason) return;
+  const d = await api('POST', JG + '/params', { key, value: v, reason, source: suggestion ? 'suggestion' : 'manual', suggestion });
+  jgMsg('jg-params-msg', d.ok ? `✅ ${key}: ${d.old_value} → ${d.new_value} (v${d.version})` : '❌ ' + d.error, d.ok);
+  if (d.ok) { jgLoadParams(); jgHistory(); }
+}
+
+async function jgResetParam(key) {
+  const reason = prompt(`${key} 를 기본값으로 되돌리는 이유:`, '기본값으로 되돌림');
+  if (!reason) return;
+  const d = await api('POST', JG + '/params/reset', { key, reason });
+  jgMsg('jg-params-msg', d.ok ? `✅ ${key} 기본값 ${d.new_value}` : '❌ ' + d.error, d.ok);
+  if (d.ok) { jgLoadParams(); jgHistory(); }
+}
+
+function jgWeeklyInputs() {
+  const vix = document.getElementById('jw-vix').value.split(/[,\s]+/).filter(Boolean).map(Number);
+  return {
+    spot: jgNum('jw-spot'), g_flip: jgNum('jw-g'), gex_weighted: jgNum('jw-gex'), gex_weighted_prev: jgNum('jw-gexprev'),
+    vix_closes: vix, days_to_opex: jgNum('jw-dte'), recent_event_days_ago: jgNum('jw-ago'), next_event_days: jgNum('jw-next'),
+    put_iv_change: jgNum('jw-putivchg'), spot_was_below_g: document.getElementById('jw-below').checked,
+    vanna_weighted: jgNum('jw-vanna'), expected_iv_change: jgNum('jw-ivexp'), otm_put_iv: jgNum('jw-otm'), atm_iv: jgNum('jw-atm'),
+    call_wall: jgNum('jw-cw'), put_oi_peak: jgNum('jw-pp'),
+    flags: { putwall_from_card: document.getElementById('jw-f-pw').checked, flipzone_from_card: document.getElementById('jw-f-fz').checked,
+      used_0dte_values: document.getElementById('jw-f-0d').checked },
+  };
+}
+
+function jgGateText(g) {
+  if (!g) return '';
+  const names = { iv_reason: 'IV 움직일 이유', flow_size: '흐름 크기', time_left: '만기까지 시간', put_iv: '줄어들 IV' };
+  return `바나 관문 ${g.passed}/${g.required} → ${g.use ? '사용' : '빼기'}${g.expected_flow ? ` · 예상 흐름 ${g.expected_flow === 'dealer_buy' ? '딜러 매수' : '딜러 매도'}` : ''}\n` +
+    Object.entries(g.gates).map(([k, v]) => `  ${v.pass ? '✓' : '✗'} ${names[k]}: ${v.detail}`).join('\n');
+}
+
+async function jgWeekly(save) {
+  const inputs = jgWeeklyInputs();
+  const out = document.getElementById('jw-result');
+  let d;
+  if (save) {
+    const week_start = document.getElementById('jw-week').value;
+    if (!week_start) { out.textContent = '❌ 주(월요일)를 고르세요'; return; }
+    d = await api('POST', JG + '/weekly', { week_start, inputs, regime_final: document.getElementById('jw-final').value || undefined,
+      notes: document.getElementById('jw-notes').value || null });
+    if (d.error) { out.textContent = '❌ ' + d.error; return; }
+    out.textContent = `✅ ${d.week_start} 저장 (파라미터 v${d.param_version}) — 규칙: ${JG_REGIME[d.regime_rule]}, 확정: ${JG_REGIME[d.regime_final]}\n` +
+      `근거: ${d.rule.reasons.join(', ')}\n${jgGateText(d.vanna_gate)}${d.bug_flags.length ? '\n⚠ 버그 영향 표본으로 표시됨 (보정 계산에서 제외)' : ''}`;
+    jgLoadWeeks();
+  } else {
+    d = await api('POST', JG + '/preview', { inputs });
+    if (d.error) { out.textContent = '❌ ' + d.error; return; }
+    out.textContent = `규칙 판정: ${JG_REGIME[d.rule.regime]}\n근거: ${d.rule.reasons.join(', ')}\n${jgGateText(d.vanna_gate)}`;
+  }
+}
+
+async function jgLoadWeeks() {
+  const d = await api('GET', JG + '/weekly?limit=26');
+  const tb = document.getElementById('jw-tbody');
+  if (d.error) { tb.innerHTML = `<tr><td colspan="7" class="jg-bad">${jgEsc(d.error)}</td></tr>`; return; }
+  if (!d.weeks.length) { tb.innerHTML = '<tr><td colspan="7" class="loading">기록 없음</td></tr>'; return; }
+  tb.innerHTML = d.weeks.map(w => {
+    const scored = w.outcome != null;
+    const res = scored
+      ? `<span class="${w.regime_hit ? 'jg-ok' : 'jg-bad'}">${w.regime_hit ? '적중' : '빗나감'}</span>` +
+        (w.vanna_hit == null ? '' : ` · 바나 방향 ${w.vanna_hit ? '맞음' : '틀림'}`)
+      : ['hi', 'lo', 'cl', 'vx'].map(k => `<input class="form-input" style="width:64px" id="jws-${k}-${w.week_start}" placeholder="${{ hi: '고가', lo: '저가', cl: '종가', vx: 'VIX' }[k]}">`).join(' ') +
+        ` <button class="btn btn-green btn-sm" onclick="jgScoreWeek('${w.week_start}')">채점</button>`;
+    return `<tr><td>${w.week_start}${w.bug_flags.length ? ' ⚠' : ''}</td><td>${JG_REGIME[w.regime_rule]}</td><td><b>${JG_REGIME[w.regime_final]}</b></td>
+      <td>${w.vanna_gate ? (w.vanna_gate.use ? '사용' : '빼기') + ` ${w.vanna_gate.passed}/${w.vanna_gate.required}` : '-'}</td>
+      <td>v${w.param_version}</td><td>${w.realized_ratio ?? '-'}</td><td>${res}</td></tr>`;
+  }).join('');
+}
+
+async function jgScoreWeek(ws) {
+  const g = k => jgNum(`jws-${k}-${ws}`);
+  const d = await api('POST', JG + '/weekly/score', { week_start: ws, outcome: { high: g('hi'), low: g('lo'), close: g('cl'), vix_end: g('vx') } });
+  if (d.error) { alert(d.error); return; }
+  jgLoadWeeks();
+}
+
+async function jgDaily() {
+  const date = document.getElementById('jd-date').value;
+  const scenarios = [];
+  for (const i of [1, 2, 3]) {
+    const c = document.getElementById('jd-c' + i).value.trim(), e = document.getElementById('jd-e' + i).value.trim();
+    if (!c && !e) continue;
+    scenarios.push({ scenario_no: i, condition_text: c, expected_text: e, invalidation_text: document.getElementById('jd-x' + i).value.trim(),
+      confidence: document.getElementById('jd-f' + i).value, vanna_used: document.getElementById('jd-v' + i).checked,
+      bug_flags: document.getElementById('jd-b' + i).checked ? ['used_0dte_values'] : [] });
+  }
+  if (!scenarios.length) { jgMsg('jd-msg', '❌ 시나리오를 하나 이상 적으세요', false); return; }
+  const d = await api('POST', JG + '/daily', { date, scenarios });
+  jgMsg('jd-msg', d.ok ? `✅ ${d.date} (${JG_REGIME[d.regime]}) ${d.count}개 저장 · 파라미터 v${d.param_version}` : '❌ ' + d.error, d.ok);
+  if (d.ok) jgLoadDaily();
+}
+
+async function jgLoadDaily() {
+  const d = await api('GET', JG + '/daily');
+  const tb = document.getElementById('jd-tbody');
+  if (d.error) { tb.innerHTML = `<tr><td colspan="7" class="jg-bad">${jgEsc(d.error)}</td></tr>`; return; }
+  if (!d.scenarios.length) { tb.innerHTML = '<tr><td colspan="7" class="loading">기록 없음</td></tr>'; return; }
+  tb.innerHTML = d.scenarios.map(s => `
+    <tr><td>${s.date}</td><td>${s.scenario_no}</td><td>${JG_REGIME[s.regime]}</td>
+      <td>${jgEsc(s.condition_text)} → ${jgEsc(s.expected_text)}${s.vanna_used ? ' <span class="jg-role">바나</span>' : ''}${s.bug_flags.length ? ' ⚠' : ''}</td>
+      <td>${JG_CONF[s.confidence] ?? s.confidence}</td><td>v${s.param_version}</td>
+      <td>${s.outcome ? `${JG_OUT[s.outcome]}${s.score != null ? ' (' + s.score + ')' : ''}`
+        : `<select class="form-select" id="jds-${s.id}">${Object.entries(JG_OUT).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+           <button class="btn btn-green btn-sm" onclick="jgScoreDaily(${s.id})">채점</button>`}</td></tr>`).join('');
+}
+
+async function jgScoreDaily(id) {
+  const outcome = document.getElementById('jds-' + id).value;
+  const d = await api('POST', JG + '/daily/score', { id, outcome });
+  if (d.error) { alert(d.error); return; }
+  jgLoadDaily();
+}
+
+async function jgDay() {
+  const date = document.getElementById('jt-date').value;
+  const readings = { close: jgNum('jt-close'), g_flip: jgNum('jt-g'), vix_close: jgNum('jt-vix'), gex_weighted: jgNum('jt-gex'), put_oi_peak: jgNum('jt-pp') };
+  const d = await api('POST', JG + '/days', { date, readings });
+  if (d.error) { jgMsg('jt-msg', '❌ ' + d.error, false); return; }
+  const names = { g_cross: '종가가 G를 넘어섬', vix_move: 'VIX 급변', gex_sign: 'GEX 부호 전환', put_peak_cross: '풋 OI 피크 이탈·재탈환' };
+  const st = { none: '트리거 없음', alert: '경계 (국면 유지, 기록만)', change_candidate: '국면 변경 후보' }[d.status];
+  jgMsg('jt-msg', `${st}${d.fired.length ? ': ' + d.fired.map(f => names[f]).join(', ') : ''}${d.previous_date ? ' · 비교일 ' + d.previous_date : ' · 비교할 전날 기록 없음'}`, d.status !== 'change_candidate');
+}
+
+async function jgCalibrate() {
+  const out = document.getElementById('jc-out');
+  out.textContent = '계산 중...';
+  const d = await api('GET', JG + '/calibration');
+  if (d.error) { out.innerHTML = `<span class="jg-bad">${jgEsc(d.error)}</span>`; return; }
+  window._jgSuggestions = d.suggestions;
+  const s = d.sample, R = d.rules;
+  let html = `<div class="jg-card">채점된 주 <b>${s.scored_weeks}</b> (버그 영향으로 제외 ${s.excluded_bug_weeks}) · 학습 ${s.train_weeks}주 / 검증 ${s.holdout_weeks}주 · 파라미터 v${d.param_version}<br>
+    현재 규칙의 주간 국면 적중률: <b>${jgRate(d.current_rule_hit_rate)}</b> · 실현 비율 중앙값 ${d.realized_ratio.median ?? '–'}<br>
+    <span style="color:var(--text3)">제안 조건: 학습 ${R.min_train_weeks}주·검증 ${R.min_holdout_weeks}주 이상, 한 번에 ±1 스텝, 학습에서 ${R.min_train_net}주 이상 순개선 + 검증에서 나빠지지 않음,
+    부호 검정 p ≤ ${R.max_sign_p}, 최근 ${R.cooldown_days}일 안에 바꾼 값 제외. 괄호는 90% 구간.</span></div>`;
+  if (d.suggestions.length) {
+    html += d.suggestions.map((g, i) => `<div class="jg-card" style="border-color:var(--purple)"><b>${jgEsc(g.label)}</b> ${g.from} → <b>${g.to}</b> ${jgEsc(g.unit)}
+      · 근거 강도 <b>${g.evidence}</b>${g.p_value != null ? ` (p=${g.p_value})` : ''}<br>${jgEsc(g.summary)}<br>
+      현재 ${jgRate(g.current_rate)} → 후보 ${jgRate(g.candidate_rate)} (학습 구간)<br>
+      <button class="btn btn-purple btn-sm" style="margin-top:6px" onclick="jgApprove(${i})">승인하고 적용</button></div>`).join('');
+  } else {
+    html += '<div class="jg-card">지금은 제안이 없습니다. 표본이 쌓이거나 후보가 뚜렷하게 나아질 때만 나옵니다.</div>';
+  }
+  html += `<div class="tbl-wrap"><table class="tbl jg-tbl"><thead><tr><th>파라미터</th><th>현재</th><th>상태</th><th>학습 / 검증 (현재값)</th><th>±1 스텝 후보</th><th>실제로 걸렸던 값별 적중률</th></tr></thead><tbody>` +
+    d.params.map(p => `<tr><td>${jgEsc(p.label)}</td><td>${p.current}</td><td>${JG_STATUS[p.status] ?? p.status}${p.note ? `<br><span style="color:var(--text3)">${jgEsc(p.note)}</span>` : ''}</td>
+      <td>${p.current_train ? jgRate(p.current_train) + '<br>' + jgRate(p.current_holdout) : '-'}</td>
+      <td>${(p.candidates || []).map(c => `${c.value}: ${jgRate(c.train)} / ${jgRate(c.holdout)}${c.train_pair ? ` (+${c.train_pair.wins + c.holdout_pair.wins}/−${c.train_pair.losses + c.holdout_pair.losses})` : ''}`).join('<br>') || '-'}</td>
+      <td>${(p.in_force || []).map(b => `${b.value}: 주간 ${jgRate(b.weekly)} · 일일 ${jgRate(b.daily)}`).join('<br>') || '-'}</td></tr>`).join('') +
+    '</tbody></table></div>';
+  const dl = d.daily;
+  const grp = (o, lab) => Object.entries(o).map(([k, v]) => `${lab[k] ?? k} ${jgRate(v)}${v.enough ? '' : ' (표본 적음)'}`).join(' · ');
+  html += `<div class="jg-card" style="margin-top:10px"><b>일일 시나리오</b> 발동 ${dl.triggered} · 미발동 ${dl.not_triggered} · 버그 표본 제외 ${dl.excluded_bug_rows}<br>
+    전체(버그 제외) ${jgRate(dl.overall_clean)}<br>국면별: ${grp(dl.by_regime, JG_REGIME) || '–'}<br>확신도별: ${grp(dl.by_confidence, JG_CONF) || '–'}<br>
+    바나 사용: ${grp(dl.by_vanna_used, { used: '사용', not_used: '미사용' }) || '–'}<br>파라미터 버전별: ${grp(dl.by_param_version, {}) || '–'}<br>${jgEsc(dl.confidence_check)}</div>`;
+  const t = d.triggers;
+  html += `<div class="jg-card"><b>트리거</b> 기록 ${t.days}일 · 경계 ${t.counts.alert ?? 0} · 변경 후보 ${t.counts.change_candidate ?? 0}<br>
+    다음 날 시나리오 적중률: 변경 후보 뒤 ${jgRate(t.next_day_hit_rate.change_candidate)} · 경계 뒤 ${jgRate(t.next_day_hit_rate.alert)} · 평소 ${jgRate(t.next_day_hit_rate.none)}</div>`;
+  out.innerHTML = html;
+}
+
+function jgApprove(i) {
+  const g = (window._jgSuggestions || [])[i];
+  if (g) jgSetParam(g.key, g.to, g).then(jgCalibrate);
+}
+
+async function jgHistory() {
+  const d = await api('GET', JG + '/history');
+  const tb = document.getElementById('jh-tbody');
+  if (d.error) { tb.innerHTML = `<tr><td colspan="6" class="jg-bad">${jgEsc(d.error)}</td></tr>`; return; }
+  if (!d.history.length) { tb.innerHTML = '<tr><td colspan="6" class="loading">변경 없음 (모두 기본값)</td></tr>'; return; }
+  const src = { manual: '직접', suggestion: '제안 승인', reset: '기본값 복원' };
+  tb.innerHTML = d.history.map(h => `<tr><td>v${h.version}</td><td>${jgEsc(h.changed_at.slice(0, 16).replace('T', ' '))}</td><td>${jgEsc(h.param_key)}</td>
+    <td>${h.old_value} → <b>${h.new_value}</b></td><td>${src[h.source] ?? h.source}</td><td>${jgEsc(h.reason)}</td></tr>`).join('');
 }
 </script>
 </body>
