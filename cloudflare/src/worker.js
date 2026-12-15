@@ -9,6 +9,7 @@
 //   GET  /api/spy-price       → SPY 현재가 프록시 (Twelve Data REST → CORS 우회)
 //   GET  /api/prevclose       → 전날 SPY/VIX 종가 (KV snapshot:prevclose)
 //   GET  /api/trading-date    → 현재 거래일 날짜 (Twelve Data 기준)
+//   GET  /api/v2/closes       → 일별 종가 (판단 탭 실현변동성용, 읽기 전용)
 // SCREENER v5 (screened_tickers 기반)
 //   GET  /api/screener/symbols        → screened_tickers 심볼 목록
 //   GET  /api/screener/latest         → daily_screener + screened_tickers JOIN
@@ -1101,6 +1102,31 @@ export default {
         ...(daysParam >= 1 ? { history } : {}),
       };
       return json(response, 200, corsHeaders);
+    }
+
+    // ── GET /api/v2/closes ────────────────────────────────────────
+    // 판단 탭용 (실현변동성 계산). 인증 없음, 읽기 전용. price_indicators 일별 종가.
+    // ?days=45 (달력일, 10~120) &symbol=SPY (선택)
+    // 응답: { closes: { SYM: [{date, close}] } } 날짜 오름차순
+    if (request.method === "GET" && path === "/api/v2/closes") {
+      const days = Math.min(120, Math.max(10, parseInt(url.searchParams.get("days") ?? "45", 10) || 45));
+      const sym  = url.searchParams.get("symbol")?.toUpperCase() ?? null;
+      try {
+        const rows = await env.DB.prepare(`
+          SELECT symbol, date, close FROM price_indicators
+          WHERE date >= date('now', '-' || ? || ' days') AND close IS NOT NULL
+          ${sym ? "AND symbol = ?" : ""}
+          ORDER BY symbol ASC, date ASC
+        `).bind(...(sym ? [days, sym] : [days])).all();
+        const closes = {};
+        for (const r of (rows.results ?? [])) {
+          if (!closes[r.symbol]) closes[r.symbol] = [];
+          closes[r.symbol].push({ date: r.date, close: r.close });
+        }
+        return json({ closes }, 200, corsHeaders);
+      } catch (err) {
+        return json({ closes: {}, error: err.message }, 500, corsHeaders);
+      }
     }
 
     // ── POST /api/v2/radar-picks ──────────────────────────────────
