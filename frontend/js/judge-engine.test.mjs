@@ -1,0 +1,215 @@
+// judge-engine 단위 테스트
+// 실행: node frontend/js/judge-engine.test.mjs
+import {
+  isUsDst, expiryCloseMs, yearsToExpiry, buildLegs, gexAt, exposures, findFlip,
+  termStructure, termTrend, realizedVol, vixInfo, regime, vannaGates, charmGate,
+  analyze, scanScore, makeContext, STRATEGIES, JUDGE_THRESHOLDS,
+} from './judge-engine.js';
+import { bsGreeks } from './radar-engine.js';
+
+let passed = 0, failed = 0;
+function assert(label, cond, detail = '') {
+  if (cond) { console.log(`  ✓ ${label}`); passed++; }
+  else { console.error(`  ✗ ${label}${detail ? ' — ' + detail : ''}`); failed++; }
+}
+const near = (a, b, tol) => Math.abs(a - b) <= tol;
+
+// 2026-12-15 15:00 UTC (= 10:00 ET)
+const NOW = Date.UTC(2026, 11, 15, 15, 0);
+
+console.log('\n[시간] 서머타임·만기 시각');
+assert('2026-07-17은 서머타임', isUsDst('2026-07-17'));
+assert('2026-12-18은 표준시', !isUsDst('2026-12-18'));
+assert('2026-03-08(둘째 일요일)부터 서머타임', isUsDst('2026-03-08') && !isUsDst('2026-03-07'));
+assert('2026-11-01(첫째 일요일)부터 표준시', !isUsDst('2026-11-01') && isUsDst('2026-10-31'));
+assert('12/18 만기 = 21:00 UTC', expiryCloseMs('2026-12-18') === Date.UTC(2026, 11, 18, 21));
+assert('7/17 만기 = 20:00 UTC', expiryCloseMs('2026-07-17') === Date.UTC(2026, 6, 17, 20));
+{
+  const T = yearsToExpiry({ expiry_date: '2026-12-15' }, NOW);
+  assert('당일 만기 오전 10시 → 6시간 남음', near(T * 365 * 24, 6, 1e-9), `${T * 365 * 24}h`);
+  assert('dte만 있으면 dte/365', yearsToExpiry({ dte: 73 }, null) === 0.2);
+}
+
+// 대칭 체인: 콜은 위, 풋은 아래 → 딜러 롱콜(+)·숏풋(−)이라 위는 양감마, 아래는 음감마
+function chain(spot, opts = {}) {
+  const { callOI = 1000, putOI = 1000, iv = 0.2 } = opts;
+  const strikes = [];
+  for (let k = spot * 0.85; k <= spot * 1.15 + 1e-9; k += spot * 0.01) {
+    const K = Math.round(k * 100) / 100;
+    strikes.push({ strike: K, call_iv: iv, put_iv: iv, avg_iv: iv, call_oi: K >= spot ? callOI : 0, put_oi: K < spot ? putOI : 0 });
+  }
+  return strikes;
+}
+
+console.log('\n[노출] 부호와 단위');
+{
+  const legs = buildLegs([{ expiry_date: '2027-01-15', dte: 31, strikes: [
+    { strike: 100, call_iv: 0.2, put_iv: 0.25, call_oi: 1000, put_oi: 500 },
+  ] }], NOW);
+  assert('콜·풋 다리 2개', legs.length === 2);
+  assert('풋 다리는 put_iv 사용', legs.find(l => l.put).iv === 0.25);
+  assert('딜러 풋 수량은 음수', legs.find(l => l.put).q === -500);
+
+  // 콜만 있으면 GEX 양수, 풋만 있으면 음수
+  const onlyCall = buildLegs([{ expiry_date: '2027-01-15', strikes: [{ strike: 100, call_iv: 0.2, call_oi: 1000 }] }], NOW);
+  const onlyPut  = buildLegs([{ expiry_date: '2027-01-15', strikes: [{ strike: 100, put_iv: 0.2,  put_oi: 1000 }] }], NOW);
+  assert('콜 OI → GEX 양수', gexAt(100, onlyCall) > 0);
+  assert('풋 OI → GEX 음수', gexAt(100, onlyPut) < 0);
+
+  // GEX 단위: q·Γ·100·S²·0.01/1e6
+  const T = onlyCall[0].T;
+  const g = bsGreeks(100, 100, T * 365, 0.2).gamma;
+  assert('GEX = Γ·OI·100·S²·1%/1e6', near(gexAt(100, onlyCall), g * 1000 * 100 * 100 * 100 * 0.01 / 1e6, 1e-12));
+
+  // DEX: 풋 델타 = 콜 델타 − 1 (깊은 OTM 풋은 작은 음수)
+  const otmPut = buildLegs([{ expiry_date: '2026-12-25', strikes: [{ strike: 585, put_iv: 0.15, put_oi: 1000 }] }], NOW);
+  const ex = exposures(600, otmPut);
+  const dPut = ex.dex / (1000 * 100 * 600 / 1e6);
+  assert('OTM 풋 델타는 −0.5~0 사이 (콜 델타 쓰는 버그 없음)', dPut < 0 && dPut > -0.5, `put delta=${dPut.toFixed(3)}`);
+
+  // 바나: OTM 콜 딜러 롱 → IV 하락 때 델타 감소 → 딜러 매수(양수)
+  const otmCall = buildLegs([{ expiry_date: '2027-01-15', strikes: [{ strike: 110, call_iv: 0.2, call_oi: 1000 }] }], NOW);
+  assert('OTM 콜 롱 → vanna1 > 0 (IV 하락 때 딜러 매수)', exposures(100, otmCall).vanna1 > 0);
+  // 참: OTM 콜 딜러 롱 → 시간 지나며 델타 감소 → 딜러 매수(양수)
+  assert('OTM 콜 롱 → charm1d > 0 (시간 경과 때 딜러 매수)', exposures(100, otmCall).charm1d > 0);
+  // 숏 OTM 풋 → 시간 지나며 풋 델타 0으로 → 딜러 숏풋 델타(양수) 감소 → 헤지 숏 줄임 → 매수
+  const otmPutShort = buildLegs([{ expiry_date: '2027-01-15', strikes: [{ strike: 90, put_iv: 0.2, put_oi: 1000 }] }], NOW);
+  assert('OTM 풋 숏 → charm1d > 0', exposures(100, otmPutShort).charm1d > 0);
+}
+
+console.log('\n[플립] 가격 이동 탐색');
+{
+  const legs = buildLegs([{ expiry_date: '2027-01-15', strikes: chain(100) }], NOW);
+  const f = findFlip(100, legs);
+  assert('대칭 체인 플립은 현재가 근처', f.side === 'found' && near(f.flip, 100, 1.5), `flip=${f.flip}`);
+  assert('플립에서 GEX ≈ 0', Math.abs(gexAt(f.flip, legs)) < 1e-3 * exposures(100, legs).gross);
+  const legsHeavyPut = buildLegs([{ expiry_date: '2027-01-15', strikes: chain(100, { putOI: 3000 }) }], NOW);
+  const f2 = findFlip(100, legsHeavyPut);
+  assert('풋이 무거우면 플립이 현재가 위로', f2.flip > f.flip, `${f2.flip} vs ${f.flip}`);
+  const onlyCall = buildLegs([{ expiry_date: '2027-01-15', strikes: [{ strike: 100, call_iv: 0.2, call_oi: 1000 }] }], NOW);
+  assert('콜만 있으면 allPositive', findFlip(100, onlyCall).side === 'allPositive');
+}
+
+console.log('\n[텀스트럭처] 만기가 지나면 그 감마가 빠짐');
+{
+  const exps = [
+    { expiry_date: '2026-12-18', dte: 3, strikes: chain(100, { callOI: 0, putOI: 5000 }) },  // 풋 무거운 가까운 만기
+    { expiry_date: '2027-01-15', dte: 31, strikes: chain(100, { callOI: 3000, putOI: 0 }) }, // 콜만 있는 월간
+  ];
+  const legs = buildLegs(exps, NOW);
+  const rows = termStructure(100, legs);
+  assert('행 = 지금 + 만기 2개', rows.length === 3);
+  assert('지금은 음감마', rows[0].gexAfter < 0, rows[0].gexAfter.toFixed(3));
+  assert('12/18 뒤에는 양감마만 남음', rows[1].gexAfter > 0, rows[1].gexAfter.toFixed(3));
+  assert('1/15 뒤에는 감마 0', rows[2].gexAfter === 0);
+  const tr = termTrend(rows, '2027-01-15');
+  assert('추이 문구: 음감마 해소', tr.afterNext.text.startsWith('음감마 해소'), tr.afterNext.text);
+  const sh = rows[1].ownShare;
+  assert('가까운 만기 감마 비중 0~1', sh > 0 && sh <= 1, String(sh));
+}
+
+console.log('\n[변동성]');
+{
+  const closes = [100];
+  for (let i = 0; i < 25; i++) closes.push(closes[closes.length - 1] * (i % 2 ? 1.01 : 0.99));
+  const rv = realizedVol(closes);
+  assert('±1% 교대 → 실현변동성 약 16%', near(rv, 0.01 * Math.sqrt(252), 0.01), rv?.toFixed(4));
+  assert('종가 부족하면 null', realizedVol([1, 2, 3]) === null);
+  const v = vixInfo(18, [{ date: 'a', vix: 20 }, { date: 'b', vix: 25 }, { date: 'c', vix: 19 }]);
+  assert('VIX 5일 변화 = 18/20 − 1', near(v.chg5d, -0.1, 1e-12));
+  assert('5일 고점 25', v.max5 === 25);
+}
+
+console.log('\n[국면]');
+{
+  const base = { spot: 100, flip: 97, distPct: 0.031, bandPct: 0.01, position: 'above', gex: 50, gexSize: '강', ivMinusRv: 0.03 };
+  const ctxB = { calendar: { window: 'B', opex: '2026-12-18' }, vix: { now: 15, chg5d: -0.05, max5: 16, min5: 15 } };
+  const ctxA = { ...ctxB, calendar: { window: 'A', opex: '2027-01-15' } };
+  assert('플립 위·양감마·VIX 하락·IV>RV·지지창 → 압축', regime(base, ctxB).key === 'compress');
+  assert('같은 조건이 약세창이면 해제', regime(base, ctxA).key === 'release');
+  assert('실현변동성 > IV면 압축 아님', regime({ ...base, ivMinusRv: -0.05 }, ctxB).key === 'release');
+  assert('플립 아래·음감마 → 확대', regime({ ...base, distPct: -0.03, position: 'below', gex: -40 }, ctxB).key === 'expand');
+  const band = regime({ ...base, distPct: 0.004, position: 'band' }, ctxB);
+  assert('중립대 → 해제 + band 표시', band.key === 'release' && band.band);
+  const spike = { ...ctxB, vix: { now: 20, chg5d: 0.05, max5: 26, min5: 19 } };
+  assert('VIX 급등 뒤 꺾이고 플립 위 → 되돌림', regime(base, spike).key === 'revert');
+  assert('VIX 급등 뒤라도 플립 아래면 되돌림 아님', regime({ ...base, distPct: -0.03, position: 'below', gex: -40 }, spike).key === 'expand');
+}
+
+console.log('\n[바나 관문·참]');
+{
+  const m = { vannaFlow: 30, gammaFlow: 40, vanna1: 5, skewRel: 0.15, charm1d: 12 };
+  const ctx = { today: '2026-12-15', calendar: { opex: '2026-12-18', window: 'B' }, vix: { now: 15, chg5d: -0.12, max5: 17, min5: 15 } };
+  const g = vannaGates(m, ctx);
+  assert('관문1 통과 (VIX −12%)', g.list[0].pass === true);
+  assert('관문2 통과 (30 ≥ 40×0.5)', g.list[1].pass === true);
+  assert('관문3 통과 (만기까지 3일)', g.list[2].pass === true && g.list[2].daysToOpex === 3);
+  assert('관문4 통과 (스큐 15%)', g.list[3].pass === true);
+  assert('바나가 중요한 주', g.matters && g.passed === 4);
+  assert('IV 하락 × vanna1 양수 → 딜러 매수 방향', g.flowDir === 1);
+  const g2 = vannaGates({ ...m, vannaFlow: 5 }, { ...ctx, today: '2026-12-17', vix: { now: 15, chg5d: 0.01, max5: 15.2, min5: 14.9 } });
+  assert('흐름 작고 만기 하루 전 → 관문 1개 이하', g2.passed <= 1 && !g2.matters, `passed=${g2.passed}`);
+  const c = charmGate(m, ctx);
+  assert('지지창·IV 하락·참 비율 0.3 → 참 작용', c.matters, JSON.stringify(c.checks.map(x => x.pass)));
+  assert('약세창이면 참 조건 아님', !charmGate(m, { ...ctx, calendar: { window: 'A' } }).matters);
+}
+
+console.log('\n[0DTE] 당일 만기 포함, 마감된 만기 제외');
+{
+  // NOW = 12/15 10:00 ET → 12/15 만기는 6시간 남음, 12/14 만기는 이미 마감
+  const big = chain(100, { callOI: 5000, putOI: 0 });
+  const t = { symbol: 'ZD', groups: 'INDEX', spot_price: 100, expiries: [
+    { expiry_date: '2026-12-14', dte: 0, atm_iv: 0.2, strikes: big },                       // 어제 만기(마감됨)
+    { expiry_date: '2026-12-15', dte: 0, atm_iv: 0.2, strikes: chain(100, { putOI: 800 }) }, // 오늘 만기
+    { expiry_date: '2026-12-24', dte: 9, atm_iv: 0.2, strikes: chain(100, { putOI: 800 }) },
+    { expiry_date: '2027-01-15', dte: 31, atm_iv: 0.2, strikes: chain(100, { putOI: 800 }) },
+  ] };
+  const legs = buildLegs(t.expiries, NOW);
+  assert('마감된 만기는 다리에서 빠짐', !legs.some(l => l.expiry === '2026-12-14'));
+  assert('당일 만기는 다리에 들어감', legs.some(l => l.expiry === '2026-12-15'));
+  const ts = termStructure(100, legs);
+  assert('텀스트럭처 첫 만기 = 오늘 만기', ts[1]?.expiry === '2026-12-15');
+  assert('오늘 만기 남은 날 = 0.25일(6시간)', near(ts[1].days, 0.25, 1e-6), `${ts[1]?.days}`);
+  const zd = exposures(100, legs.filter(l => l.expiry === '2026-12-15'));
+  const w1 = exposures(100, legs.filter(l => l.expiry === '2026-12-24'));
+  assert('같은 OI면 당일 만기 감마가 9일물보다 큼', Math.abs(zd.gex) > Math.abs(w1.gex));
+  const ctx = makeContext({ nowMs: NOW, today: '2026-12-15', vixNow: 15, vixHist: [] });
+  const m = analyze(t, ctx, { withTerm: false });
+  const mNo = analyze({ ...t, expiries: t.expiries.filter(e => e.expiry_date !== '2026-12-14') }, ctx, { withTerm: false });
+  assert('마감된 만기는 콜월·감마에 영향 없음', m.callWall === mNo.callWall && near(m.gex, mNo.gex, 1e-12));
+}
+
+console.log('\n[analyze·스캔] 통합');
+{
+  const t = { symbol: 'TEST', groups: 'INDEX', spot_price: 100, expiries: [
+    { expiry_date: '2026-12-24', dte: 9, atm_iv: 0.2, strikes: chain(100, { putOI: 800 }) },
+    { expiry_date: '2027-01-15', dte: 31, atm_iv: 0.2, strikes: chain(100, { putOI: 800 }) },
+  ] };
+  const closes = Array.from({ length: 30 }, (_, i) => 100 * (1 + 0.003 * Math.sin(i)));
+  const ctx = { ...makeContext({ nowMs: NOW, today: '2026-12-15', vixNow: 15, vixHist: [{ date: 'x', vix: 16 }] }), closes };
+  const m = analyze(t, ctx, { withTerm: true });
+  assert('analyze 결과 있음', m && m.symbol === 'TEST');
+  assert('기준 만기 = 30일에 가까운 1/15', m.refExpiry === '2027-01-15');
+  assert('중립대 = 하루 1σ (20%/√252 ≈ 1.26%)', near(m.bandPct, 0.2 / Math.sqrt(252), 1e-9));
+  assert('콜월은 현재가 위', m.callWall > 100);
+  assert('풋 OI 피크는 현재가 아래', m.putPeak < 100);
+  assert('텀스트럭처 3행', m.term.length === 3);
+  assert('가격별 GEX 프로필 33점', m.profile.length === 33);
+  assert('국면 라벨 있음', ['압축', '해제', '확대', '되돌림'].includes(m.regime.label));
+  for (const k of Object.keys(STRATEGIES)) {
+    const s = scanScore(m, STRATEGIES[k].key, k);
+    assert(`스캔 점수 숫자 (${STRATEGIES[k].key})`, Number.isFinite(s.score));
+  }
+  // 범위 전략: 양감마·플립 위 종목만 맞음
+  const fitUp = scanScore({ ...m, gexNorm: 0.4, distBands: 2.5, position: 'above' }, 'range', 'compress');
+  const fitDn = scanScore({ ...m, gexNorm: -0.4, distBands: -2.5, position: 'below' }, 'range', 'compress');
+  assert('범위 전략: 양감마 플립 위 → fit', fitUp.fit);
+  assert('범위 전략: 음감마 플립 아래 → 제외', !fitDn.fit);
+  assert('지수 압축 + 종목 음감마 플립 아래 → 충돌', fitDn.conflict);
+  const tr1 = scanScore({ ...m, gexNorm: -0.5, distBands: -3, position: 'below' }, 'trend', 'expand');
+  const tr2 = scanScore({ ...m, gexNorm: -0.2, distBands: -1.5, position: 'below' }, 'trend', 'expand');
+  assert('추세 전략: 더 깊은 음감마가 앞', tr1.score > tr2.score);
+}
+
+console.log(`\n결과: ${passed} 통과, ${failed} 실패`);
+if (failed) process.exit(1);

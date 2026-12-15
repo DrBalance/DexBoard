@@ -1,0 +1,72 @@
+/* ═══════════════════════════════════════════════
+   judge.css — 판단 탭
+═══════════════════════════════════════════════ */
+.jd-wrap { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.jd-header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.jd-title { font-size: 18px; font-weight: 700; color: var(--text1); }
+.jd-meta { font-size: 12px; color: var(--text2); flex: 1; }
+.jd-meta b { color: var(--text1); }
+.jd-btn, .jd-back {
+  background: var(--bg2); border: 1px solid var(--border2); color: var(--text2);
+  border-radius: var(--r-sm); padding: 4px 10px; font-size: 12px; cursor: pointer;
+}
+.jd-btn:hover, .jd-back:hover { border-color: var(--blue); color: var(--blue); }
+.jd-back { align-self: flex-start; }
+.jd-status { color: var(--text2); font-size: 13px; padding: 12px 0; }
+.jd-err { color: var(--red); }
+.jd-note { font-size: 12px; color: var(--amber); background: rgba(245,158,11,.06); border: 1px solid rgba(245,158,11,.2); border-radius: var(--r-sm); padding: 6px 10px; }
+.jd-foot { font-size: 11px; color: var(--text3); }
+
+.jd-card { background: var(--bg2); border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 14px; }
+.jd-card-title { font-size: 13px; font-weight: 600; color: var(--text1); margin-bottom: 10px; }
+.jd-sub-title { font-size: 12px; color: var(--text2); margin: 12px 0 6px; }
+.jd-hint { font-size: 11px; color: var(--text2); opacity: .8; margin-top: 8px; line-height: 1.5; }
+.jd-muted { color: var(--text2); font-weight: 400; }
+
+.jd-regime-row { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 12px; flex-wrap: wrap; }
+.jd-regime { font-size: 26px; font-weight: 800; padding: 6px 16px; border-radius: var(--r-md); border: 1px solid currentColor; min-width: 96px; text-align: center; }
+.jd-band-tag { display: block; font-size: 11px; font-weight: 600; margin-top: 2px; }
+.jd-regime-why { font-size: 12px; color: var(--text2); line-height: 1.6; flex: 1; min-width: 240px; }
+.jd-compress, .jd-compress-t { color: var(--green); }
+.jd-release,  .jd-release-t  { color: var(--amber); }
+.jd-expand,   .jd-expand-t   { color: var(--red); }
+.jd-revert,   .jd-revert-t   { color: var(--blue); }
+.jd-compress { background: rgba(34,197,94,.08); }
+.jd-release  { background: rgba(245,158,11,.08); }
+.jd-expand   { background: rgba(239,68,68,.08); }
+.jd-revert   { background: rgba(96,165,250,.08); }
+
+.jd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.jd-kv { background: var(--bg3); border-radius: var(--r-sm); padding: 6px 8px; }
+.jd-k { font-size: 11px; color: var(--text2); }
+.jd-v { font-size: 13px; color: var(--text1); margin-top: 2px; }
+.jd-pos { color: var(--green) !important; }
+.jd-neg { color: var(--red) !important; }
+
+.jd-term-summary { font-size: 12px; color: var(--text2); margin-bottom: 6px; line-height: 1.6; }
+.jd-term-summary b { color: var(--text1); }
+.jd-svg { width: 100%; height: auto; display: block; }
+.jd-ax { font-size: 10px; fill: var(--text2); }
+.jd-table-wrap { overflow-x: auto; }
+.jd-table td, .jd-table th { white-space: nowrap; font-size: 12px; }
+.jd-why { white-space: normal !important; color: var(--text2) !important; font-size: 11px !important; }
+.jd-gates td:first-child { width: 220px; }
+.jd-ok { color: var(--green); }
+.jd-no { color: var(--red); }
+.jd-na { color: var(--text2); }
+
+.jd-strategy { font-size: 13px; color: var(--text1); line-height: 1.6; }
+.jd-strategy-title { font-size: 15px; font-weight: 700; margin-bottom: 4px; }
+
+.jd-row { cursor: pointer; }
+.jd-row:hover td { background: var(--bg3); }
+.jd-scorebar { display: inline-block; height: 8px; background: var(--blue); opacity: .7; border-radius: 2px; vertical-align: middle; }
+.jd-badge { font-size: 10px; padding: 1px 5px; border-radius: 3px; background: var(--bg3); color: var(--text2); border: 1px solid var(--border2); }
+.jd-badge-warn { color: var(--amber); border-color: rgba(245,158,11,.4); }
+.jd-chip { display: inline-block; font-size: 12px; padding: 3px 9px; margin: 2px; border-radius: 12px; border: 1px solid var(--border2); background: var(--bg2); color: var(--text2); cursor: pointer; }
+.jd-chip.active { border-color: var(--blue); color: var(--blue); }
+.jd-chip-sm { font-size: 11px; padding: 2px 7px; }
+.jd-chip i { font-style: normal; font-size: 10px; }
+.jd-rest { margin-top: 10px; font-size: 12px; color: var(--text2); }
+.jd-rest-list { margin-top: 6px; }
+.jd-vs { font-size: 13px; color: var(--text1); }

@@ -9,10 +9,13 @@
 //   GET  /api/spy-price       → SPY 현재가 프록시 (Twelve Data REST → CORS 우회)
 //   GET  /api/prevclose       → 전날 SPY/VIX 종가 (KV snapshot:prevclose)
 //   GET  /api/trading-date    → 현재 거래일 날짜 (Twelve Data 기준)
+//   GET  /api/v2/closes       → 일별 종가 (판단 탭 실현변동성용, 읽기 전용)
 // SCREENER v5 (screened_tickers 기반)
 //   GET  /api/screener/symbols        → screened_tickers 심볼 목록
 //   GET  /api/screener/latest         → daily_screener + screened_tickers JOIN
 //   POST /d1/daily-screener           → Railway → D1 저장 (DELETE+INSERT)
+//     daily_screener에는 0DTE부터 들어 있다. 기존 조회 경로는 모두 3DTE부터만 읽고,
+//     GET /api/v2/chains?near=1 (판단 탭)만 0~2DTE를 함께 돌려준다.
 //   POST /d1/screened-tickers/update  → screened_tickers 집계값 업데이트
 //
 // WATCHLIST
@@ -27,6 +30,9 @@
 //   GET  /kv-read             → internal: Railway reads KV through here
 
 import { handleAdmin } from './admin.js';
+
+// 기존 탭(레이더·스트럭처·스크리너)이 보는 최소 만기. 0~2DTE는 판단 탭(?near=1)만 본다.
+const SCREENER_MIN_DTE = 3;
 
 export default {
   // ─────────────────────────────────────────
@@ -259,7 +265,7 @@ export default {
           flip_strike,
           null as otm_call_oi_d, null as otm_put_oi_d, null as hedge_ratio
         FROM daily_screener
-        WHERE ticker = ?
+        WHERE ticker = ? AND dte >= ${SCREENER_MIN_DTE}
         ORDER BY dte ASC
       `).bind(sym).all();
 
@@ -280,7 +286,7 @@ export default {
           iv_skew, atm_iv, otm_call_iv, otm_put_iv,
           dex, net_gex as gex, vanna, charm, flip_strike
         FROM daily_screener
-        WHERE ticker = ?
+        WHERE ticker = ? AND dte >= ${SCREENER_MIN_DTE}
         ORDER BY dte ASC
       `).bind(sym).all();
 
@@ -798,7 +804,7 @@ export default {
         FROM daily_screener d
         LEFT JOIN screened_tickers st ON st.ticker = d.ticker
         LEFT JOIN watchlist w ON w.ticker = d.ticker
-        WHERE d.ticker = ?
+        WHERE d.ticker = ? AND d.dte >= ${SCREENER_MIN_DTE}
       `).bind(sym).all();
 
       const all = rows.results ?? [];
@@ -852,7 +858,7 @@ export default {
         LEFT JOIN screened_tickers st ON st.ticker = d.ticker
         LEFT JOIN groups g ON g.code = st.group_code
         LEFT JOIN watchlist w ON w.ticker = d.ticker
-        ${symbolFilter ? 'WHERE d.ticker = ?' : ''}
+        WHERE d.dte >= ${SCREENER_MIN_DTE}${symbolFilter ? ' AND d.ticker = ?' : ''}
         GROUP BY d.ticker, d.expiry_date
         ORDER BY d.ticker ASC, d.dte ASC
       `;
@@ -936,8 +942,11 @@ export default {
     if (request.method === "GET" && (path === "/api/v2/chains" || path.startsWith("/api/v2/chains"))) {
       const symbolFilter = url.searchParams.get("symbol")?.toUpperCase() ?? null;
       const daysParam    = parseInt(url.searchParams.get("days") ?? "0", 10);
+      // ?near=1: 0~2DTE 근월물까지 포함 (판단 탭 텀스트럭처용). 기본은 기존대로 3DTE부터
+      const nearParam    = url.searchParams.get("near") === "1";
+      const minDte       = nearParam ? 0 : SCREENER_MIN_DTE;
 
-      const whereClause = symbolFilter ? "WHERE d.ticker = ?" : "";
+      const whereClause = `WHERE d.dte >= ${minDte}` + (symbolFilter ? " AND d.ticker = ?" : "");
       const binds = symbolFilter ? [symbolFilter] : [];
 
       const rows = await env.DB.prepare(`
@@ -1043,7 +1052,7 @@ export default {
                  atm_iv, call_oi, put_oi, flip_strike, strike_data,
                  spot_price
           FROM daily_screener_hist
-          WHERE date >= date('now', '-' || ? || ' days')
+          WHERE date >= date('now', '-' || ? || ' days') AND dte >= ${SCREENER_MIN_DTE}
           ${symbolFilter ? "AND ticker = ?" : ""}
           ORDER BY ticker ASC, date ASC, dte ASC
         `).bind(...(symbolFilter ? [daysParam, symbolFilter] : [daysParam])).all();
@@ -1101,6 +1110,31 @@ export default {
         ...(daysParam >= 1 ? { history } : {}),
       };
       return json(response, 200, corsHeaders);
+    }
+
+    // ── GET /api/v2/closes ────────────────────────────────────────
+    // 판단 탭용 (실현변동성 계산). 인증 없음, 읽기 전용. price_indicators 일별 종가.
+    // ?days=45 (달력일, 10~120) &symbol=SPY (선택)
+    // 응답: { closes: { SYM: [{date, close}] } } 날짜 오름차순
+    if (request.method === "GET" && path === "/api/v2/closes") {
+      const days = Math.min(120, Math.max(10, parseInt(url.searchParams.get("days") ?? "45", 10) || 45));
+      const sym  = url.searchParams.get("symbol")?.toUpperCase() ?? null;
+      try {
+        const rows = await env.DB.prepare(`
+          SELECT symbol, date, close FROM price_indicators
+          WHERE date >= date('now', '-' || ? || ' days') AND close IS NOT NULL
+          ${sym ? "AND symbol = ?" : ""}
+          ORDER BY symbol ASC, date ASC
+        `).bind(...(sym ? [days, sym] : [days])).all();
+        const closes = {};
+        for (const r of (rows.results ?? [])) {
+          if (!closes[r.symbol]) closes[r.symbol] = [];
+          closes[r.symbol].push({ date: r.date, close: r.close });
+        }
+        return json({ closes }, 200, corsHeaders);
+      } catch (err) {
+        return json({ closes: {}, error: err.message }, 500, corsHeaders);
+      }
     }
 
     // ── POST /api/v2/radar-picks ──────────────────────────────────
@@ -1868,7 +1902,7 @@ export default {
           dex, net_gex as gex, vanna, charm, flip_strike,
           (SELECT spot_price FROM screened_tickers WHERE ticker = d.ticker LIMIT 1) as spot_price
         FROM daily_screener d
-        WHERE ticker = ? AND dte BETWEEN 0 AND 65
+        WHERE ticker = ? AND dte BETWEEN ${SCREENER_MIN_DTE} AND 65
         ORDER BY dte ASC
       `).bind(symbol).all();
 

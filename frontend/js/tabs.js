@@ -15,6 +15,7 @@ import { initStructure, refreshStructure } from './tabs/structure.js';
 import { initScreener,  refreshScreener }  from './tabs/screener.js';
 import { initChart,     refreshChart }     from './tabs/chart.js';
 import { initRadar,     refreshRadar }     from './tabs/radar.js';
+import { initJudge,     refreshJudge }     from './tabs/judge.js';
 
 const TAB_HANDLERS = {
   live:      { init: initLive,      refresh: refreshLive      },
@@ -23,10 +24,11 @@ const TAB_HANDLERS = {
   screener:  { init: initScreener,  refresh: refreshScreener  },
   chart:     { init: initChart,     refresh: refreshChart     },
   radar:     { init: initRadar,     refresh: refreshRadar     },
+  judge:     { init: initJudge,     refresh: refreshJudge     },
 };
 
 const _initialized = {
-  live: false, market: false, structure: false, screener: false, chart: false, radar: false,
+  live: false, market: false, structure: false, screener: false, chart: false, radar: false, judge: false,
 };
 
 let _activeTab = 'live';

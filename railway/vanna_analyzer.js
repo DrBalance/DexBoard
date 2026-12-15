@@ -139,6 +139,23 @@ return { symbol, expiry, type, strike, dte };
 }
 
 // ─────────────────────────────────────────────────────────────────
+// 만기 마감 시각(ms): 만기일 16:00 ET, 미국 서머타임 반영
+// (서머타임: 3월 둘째 일요일 ~ 11월 첫째 일요일)
+// ─────────────────────────────────────────────────────────────────
+function _nthSunday(y, m, n) {
+  const first = new Date(Date.UTC(y, m, 1)).getUTCDay();
+  return 1 + ((7 - first) % 7) + (n - 1) * 7;
+}
+export function expiryCloseMs(expiry) {
+  const [y, m, d] = expiry.split('-').map(Number);
+  const dstStart = Date.UTC(y, 2, _nthSunday(y, 2, 2));
+  const dstEnd   = Date.UTC(y, 10, _nthSunday(y, 10, 1));
+  const day = Date.UTC(y, m - 1, d);
+  const isDst = day >= dstStart && day < dstEnd;
+  return Date.UTC(y, m - 1, d, isDst ? 20 : 21);
+}
+
+// ─────────────────────────────────────────────────────────────────
 // getThirdFriday: 해당 월의 3번째 금요일 날짜 문자열 반환
 // ─────────────────────────────────────────────────────────────────
 function getThirdFriday(year, month) {
@@ -218,14 +235,17 @@ return o.gamma > 0 && o.open_interest > 0;
 }
 
 // ─────────────────────────────────────────────────────────────────
-// Screener용 필터 (3~60DTE, OI > 0)
-// 0~2DTE는 당일/익일 만기라 스크리너 목적에 무의미하므로 제외
+// Screener용 필터 (기본 3~60DTE, OI > 0)
+// 기존 지표(콜월·스퀴즈·바나 메트릭)는 3DTE부터 계산한다.
+// 판단 탭 텀스트럭처용 0~2DTE는 minDte=0으로 따로 집계한다 (screener-engine.js).
 // ─────────────────────────────────────────────────────────────────
-export function filterOptionsScreener(options) {
+export const SCREENER_MIN_DTE = 3;
+
+export function filterOptionsScreener(options, minDte = SCREENER_MIN_DTE) {
 return options.filter((o) => {
 const parsed = parseOption(o.option);
 if (!parsed) return false;
-if (parsed.dte < 3 || parsed.dte > 60) return false;
+if (parsed.dte < minDte || parsed.dte > 60) return false;
 if (o.open_interest <= 0) return false;
 return true;
 });
@@ -291,9 +311,9 @@ return arr.reduce((acc, item) => acc + (item[field] || 0), 0);
 // ─────────────────────────────────────────────────────────────────
 // 개별 종목 옵션 집계 -- 만기일별 DEX/GEX/PCR/IV스큐
 // ─────────────────────────────────────────────────────────────────
-export function aggregateByExpiry(options, spot) {
-// 필터: 60DTE 이내, OI > 0
-const filtered = filterOptionsScreener(options);
+export function aggregateByExpiry(options, spot, { minDte = SCREENER_MIN_DTE } = {}) {
+// 필터: minDte~60DTE, OI > 0
+const filtered = filterOptionsScreener(options, minDte);
 
 // 만기별 strike 맵
 const expiryMap = {};

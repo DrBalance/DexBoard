@@ -944,7 +944,7 @@ if (req.method === "POST" && req.url === "/analyze-symbol") {
 
     // save:true 면 DB에도 저장
     if (save && analyzed) {
-      const { rows, callWall, upside, squeeze, spot, vannaMetrics } = analyzed;
+      const { rows, saveRows, callWall, upside, squeeze, spot, vannaMetrics } = analyzed;
       const updatedAt = new Date().toISOString();
       try {
         // 1. screened_tickers에 행 먼저 생성 (INSERT OR IGNORE — 없으면 추가, 있으면 무시)
@@ -961,7 +961,7 @@ if (req.method === "POST" && req.url === "/analyze-symbol") {
         }
 
         // 2. daily_screener 저장
-        await saveSymbolRows(CF_WORKER_URL, CRON_SECRET, ticker, rows, updatedAt);
+        await saveSymbolRows(CF_WORKER_URL, CRON_SECRET, ticker, saveRows ?? rows, updatedAt);
 
         // 3. screened_tickers 집계값 업데이트 (행이 존재하므로 UPDATE 정상 작동)
         await updateScreenedTicker(CF_WORKER_URL, CRON_SECRET, ticker, spot, callWall, upside, rows, squeeze, vannaMetrics);
@@ -1540,9 +1540,9 @@ async function processLivePrices(prices) {
       console.log(`[livePrices] 돌파: ${sym} $${newSpot} > $${targetStrike} → CBOE 재조회`);
       try {
         const result = await analyzeSymbol(sym);
-        const { rows, callWall, upside: newUpside, squeeze, spot } = result;
+        const { rows, saveRows, callWall, upside: newUpside, squeeze, spot } = result;
 
-        await saveSymbolRows(CF_WORKER_URL, CRON_SECRET, sym, rows, updatedAt);
+        await saveSymbolRows(CF_WORKER_URL, CRON_SECRET, sym, saveRows ?? rows, updatedAt);
         await updateScreenedTicker(CF_WORKER_URL, CRON_SECRET, sym, spot, callWall, newUpside, rows, squeeze);
 
         if (callWall.target_strike) {
