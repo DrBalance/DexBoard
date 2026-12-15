@@ -19,6 +19,8 @@ import {
   aggregateByExpiry,
   classifyExpiry,
   calcGreeks,
+  expiryCloseMs,
+  SCREENER_MIN_DTE,
 } from './vanna_analyzer.js';
 
 const CBOE_BASE  = 'https://cdn.cboe.com/api/global/delayed_quotes/options';
@@ -349,7 +351,7 @@ export async function analyzeSymbol(symbol) {
   const spot = raw?.data?.current_price ?? raw?.data?.close ?? null;
   if (!spot) throw new Error(`CBOE: ${symbol} 현재가 없음`);
 
-  // filterOptionsScreener: DTE 3~60, OI > 0
+  // filterOptionsScreener: DTE 3~60, OI > 0 (기존 지표용). 0~2DTE는 아래에서 따로 집계
   // aggregateByExpiry: 만기별 집계, ivCount 방식, calcGreeks BS 재계산
   const rows = aggregateByExpiry(all, spot);
   if (!rows.length) throw new Error(`${symbol}: 유효한 만기 데이터 없음`);
@@ -371,7 +373,7 @@ export async function analyzeSymbol(symbol) {
     : {};
 
 
-  const dbRows = rows.map(r => {
+  const toDbRow = r => {
     const strikeData = r._strikeRows?.length
       ? JSON.stringify(r._strikeRows.map(s => ({
           strike:     s.strike,
@@ -412,12 +414,31 @@ export async function analyzeSymbol(symbol) {
       peak_call_dex_strike: callWall.peakByExpiry?.[r.expiry_date]?.strike ?? null,
       peak_call_dex_value:  callWall.peakByExpiry?.[r.expiry_date]?.dex    ?? null,
     };
-  });
+  };
+  const dbRows = rows.map(toDbRow);
+
+  // 0~2DTE 근월물: 판단 탭 감마 텀스트럭처 전용.
+  // 콜월·스퀴즈·바나 메트릭과 screened_tickers 집계에는 넣지 않는다 (기존 지표 그대로 유지).
+  // 이미 마감된 만기(장 마감 뒤 수집한 당일 만기)는 뺀다.
+  // Worker는 ?near=1 요청에만 이 행들을 내준다.
+  const nowMs = Date.now();
+  let nearRows = [];
+  try {
+    nearRows = aggregateByExpiry(all, spot, { minDte: 0 })
+      .filter(r => r.dte < SCREENER_MIN_DTE && expiryCloseMs(r.expiry_date) > nowMs)
+      .map(toDbRow);
+  } catch (e) {
+    console.warn(`[${symbol}] 0~2DTE 집계 실패 (무시):`, e.message);
+  }
 
   // upside: distance_pct 부호 반전 (목표가 > 현재가이면 양수)
   const upside = callWall.distance_pct != null ? -callWall.distance_pct : null;
 
-  return { symbol, spot, rows: dbRows, callWall, upside, squeeze, vannaMetrics, vannaMetricsEx };
+  return {
+    symbol, spot, rows: dbRows, nearRows,
+    saveRows: [...nearRows, ...dbRows],   // daily_screener 저장용 (0DTE부터)
+    callWall, upside, squeeze, vannaMetrics, vannaMetricsEx,
+  };
 }
 
 // ============================================
@@ -520,8 +541,8 @@ export async function runScreenerCollection(cfWorkerUrl, cronSecret, symbols, on
     const sym = typeof symbols[i] === 'string' ? symbols[i] : symbols[i].symbol ?? symbols[i];
 
     try {
-      const { rows, callWall, upside, squeeze, spot, vannaMetrics } = await analyzeSymbol(sym);
-      const saveResult = await saveSymbolRows(cfWorkerUrl, cronSecret, sym, rows, updatedAt);
+      const { rows, saveRows, callWall, upside, squeeze, spot, vannaMetrics } = await analyzeSymbol(sym);
+      const saveResult = await saveSymbolRows(cfWorkerUrl, cronSecret, sym, saveRows ?? rows, updatedAt);
 
       if (saveResult.ok) {
         // screened_tickers 집계값 업데이트
@@ -620,7 +641,7 @@ export async function runWatchlistScan(cfWorkerUrl, cronSecret, onProgress) {
     const sym = typeof candidates[i] === 'string' ? candidates[i] : candidates[i].ticker;
 
     try {
-      const { rows, callWall, upside, squeeze, spot, vannaMetrics } = await analyzeSymbol(sym);
+      const { rows, saveRows, callWall, upside, squeeze, spot, vannaMetrics } = await analyzeSymbol(sym);
       // 편입 기준: concentration_count >= 2 AND vanna_limit >= spot x 1.05
       const isCallWall = callWall.concentration_count >= 2 &&
         vannaMetrics.vanna_limit != null &&
@@ -656,7 +677,7 @@ export async function runWatchlistScan(cfWorkerUrl, cronSecret, onProgress) {
         );
 
         // 승격 즉시 daily_screener에 저장
-        await saveSymbolRows(cfWorkerUrl, cronSecret, sym, rows, updatedAt);
+        await saveSymbolRows(cfWorkerUrl, cronSecret, sym, saveRows ?? rows, updatedAt);
 
         // screened_tickers WATCHLIST 그룹으로 자동 편입 (enroll-group)
         await fetch(`${cfWorkerUrl}/api/watchlist/enroll-group`, {

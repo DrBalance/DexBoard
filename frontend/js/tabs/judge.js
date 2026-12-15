@@ -42,7 +42,7 @@ async function _load() {
   _loading = true;
   try {
     const [chainsRes, closesRes] = await Promise.all([
-      fetch(`${CF_API}/api/v2/chains`),
+      fetch(`${CF_API}/api/v2/chains?near=1`),   // 0~2DTE 근월물 포함
       fetch(`${CF_API}/api/v2/closes?days=45`).catch(() => null),
     ]);
     if (!chainsRes.ok) throw new Error(`HTTP ${chainsRes.status}`);
@@ -212,10 +212,10 @@ function _renderTerm(m) {
   ${summary.length ? `<div class="jd-term-summary">${summary.map(s => `<div>${s}</div>`).join('')}</div>` : ''}
   ${_termSvg(rows)}
   <div class="jd-table-wrap"><table class="data-table jd-table">
-    <thead><tr><th>시점</th><th>남은 일수</th><th>그 만기의 GEX</th><th>감마 비중</th><th>지난 뒤 남는 GEX</th><th>지난 뒤 플립</th><th>지난 뒤 참/일</th></tr></thead>
+    <thead><tr><th>시점</th><th>남은 시간</th><th>그 만기의 GEX</th><th>감마 비중</th><th>지난 뒤 남는 GEX</th><th>지난 뒤 플립</th><th>지난 뒤 참/일</th></tr></thead>
     <tbody>${rows.map(r => `<tr>
       <td>${r.key === 'now' ? '지금' : _esc(r.expiry) + ' 뒤'}</td>
-      <td>${r.key === 'now' ? '—' : r.days.toFixed(1)}</td>
+      <td>${r.key === 'now' ? '—' : r.days < 1 ? `${(r.days * 24).toFixed(1)}시간` : `${r.days.toFixed(1)}일`}</td>
       <td class="${r.gexOwn == null ? '' : r.gexOwn >= 0 ? 'up' : 'down'}">${r.gexOwn == null ? '—' : _m(r.gexOwn)}</td>
       <td>${r.ownShare == null ? '—' : Math.round(r.ownShare * 100) + '%'}</td>
       <td class="${r.gexAfter >= 0 ? 'up' : 'down'}">${_m(r.gexAfter)}</td>

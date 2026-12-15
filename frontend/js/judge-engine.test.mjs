@@ -154,6 +154,31 @@ console.log('\n[바나 관문·참]');
   assert('약세창이면 참 조건 아님', !charmGate(m, { ...ctx, calendar: { window: 'A' } }).matters);
 }
 
+console.log('\n[0DTE] 당일 만기 포함, 마감된 만기 제외');
+{
+  // NOW = 12/15 10:00 ET → 12/15 만기는 6시간 남음, 12/14 만기는 이미 마감
+  const big = chain(100, { callOI: 5000, putOI: 0 });
+  const t = { symbol: 'ZD', groups: 'INDEX', spot_price: 100, expiries: [
+    { expiry_date: '2026-12-14', dte: 0, atm_iv: 0.2, strikes: big },                       // 어제 만기(마감됨)
+    { expiry_date: '2026-12-15', dte: 0, atm_iv: 0.2, strikes: chain(100, { putOI: 800 }) }, // 오늘 만기
+    { expiry_date: '2026-12-24', dte: 9, atm_iv: 0.2, strikes: chain(100, { putOI: 800 }) },
+    { expiry_date: '2027-01-15', dte: 31, atm_iv: 0.2, strikes: chain(100, { putOI: 800 }) },
+  ] };
+  const legs = buildLegs(t.expiries, NOW);
+  assert('마감된 만기는 다리에서 빠짐', !legs.some(l => l.expiry === '2026-12-14'));
+  assert('당일 만기는 다리에 들어감', legs.some(l => l.expiry === '2026-12-15'));
+  const ts = termStructure(100, legs);
+  assert('텀스트럭처 첫 만기 = 오늘 만기', ts[1]?.expiry === '2026-12-15');
+  assert('오늘 만기 남은 날 = 0.25일(6시간)', near(ts[1].days, 0.25, 1e-6), `${ts[1]?.days}`);
+  const zd = exposures(100, legs.filter(l => l.expiry === '2026-12-15'));
+  const w1 = exposures(100, legs.filter(l => l.expiry === '2026-12-24'));
+  assert('같은 OI면 당일 만기 감마가 9일물보다 큼', Math.abs(zd.gex) > Math.abs(w1.gex));
+  const ctx = makeContext({ nowMs: NOW, today: '2026-12-15', vixNow: 15, vixHist: [] });
+  const m = analyze(t, ctx, { withTerm: false });
+  const mNo = analyze({ ...t, expiries: t.expiries.filter(e => e.expiry_date !== '2026-12-14') }, ctx, { withTerm: false });
+  assert('마감된 만기는 콜월·감마에 영향 없음', m.callWall === mNo.callWall && near(m.gex, mNo.gex, 1e-12));
+}
+
 console.log('\n[analyze·스캔] 통합');
 {
   const t = { symbol: 'TEST', groups: 'INDEX', spot_price: 100, expiries: [

@@ -201,7 +201,7 @@ export function gexProfile(S0, legs, range = 0.08, points = 33) {
 // ─── 감마 텀스트럭처 (앞으로) ─────────────────────────────────────
 // 오늘 미결제약정이 그대로라는 가정에서, 각 만기가 지난 직후 남는 감마와 플립.
 // 남은 만기들은 그 시점까지 시간이 흐른 상태로 다시 계산 (시간 감쇠 포함).
-export function termStructure(S0, legs, { maxRows = 14, withFlip = true } = {}) {
+export function termStructure(S0, legs, { maxRows = 20, withFlip = true } = {}) {
   const byExp = new Map();
   for (const l of legs) {
     if (!byExp.has(l.expiry)) byExp.set(l.expiry, { expiry: l.expiry, T: l.T, legs: [] });
@@ -270,8 +270,8 @@ export function realizedVol(closes, n = JUDGE_THRESHOLDS.rvDays) {
 }
 
 // 30일에 가장 가까운 만기 (ATM IV·스큐 기준 만기)
-export function refExpiry(expiries, target = 30) {
-  const ok = (expiries ?? []).filter(e => e.atm_iv > 0.05 && e.dte > 0);
+export function refExpiry(expiries, target = 30, nowMs = null) {
+  const ok = (expiries ?? []).filter(e => e.atm_iv > 0.05 && e.dte > 0 && !(yearsToExpiry(e, nowMs) <= 0));
   if (!ok.length) return null;
   return ok.reduce((b, e) => Math.abs(e.dte - target) < Math.abs(b.dte - target) ? e : b);
 }
@@ -309,7 +309,7 @@ export function analyze(t, ctx, { withTerm = false } = {}) {
 
   const ex = exposures(S, legs);
   const fl = findFlip(S, legs);
-  const ref = refExpiry(t.expiries);
+  const ref = refExpiry(t.expiries, 30, ctx.nowMs);
   const atmIv = ref?.atm_iv ?? null;
   const dailyMovePct = atmIv ? atmIv / Math.sqrt(252) : null;           // 하루 1σ (소수)
   const bandPct = Math.max(T.bandMinPct, (dailyMovePct ?? 0.01) * T.bandSigma);
@@ -338,7 +338,9 @@ export function analyze(t, ctx, { withTerm = false } = {}) {
   // 벽: 8주 콜 OI 피크(현재가 위), 풋 OI 피크(현재가 아래)
   const callOI = new Map(), putOI = new Map();
   for (const e of t.expiries) {
-    if (!(e.dte > 0 && e.dte <= 56)) continue;
+    // 0DTE 포함, 이미 마감된 만기는 제외
+    const yrs = yearsToExpiry(e, ctx.nowMs);
+    if (!(yrs > 0 && yrs * 365 <= 56)) continue;
     for (const s of (e.strikes ?? [])) {
       if (s.strike > S) callOI.set(s.strike, (callOI.get(s.strike) ?? 0) + (s.call_oi ?? 0));
       if (s.strike < S) putOI.set(s.strike, (putOI.get(s.strike) ?? 0) + (s.put_oi ?? 0));
