@@ -4,6 +4,10 @@ import assert from 'node:assert/strict';
 import { filterOptionsScreener, aggregateByExpiry, expiryCloseMs, SCREENER_MIN_DTE } from './vanna_analyzer.js';
 import { analyzeSymbol } from './screener-engine.js';
 
+// 이 테스트는 CBOE 형태의 가짜 응답을 쓰므로 어댑터를 cboe 경로로 고정하고 캐시를 끈다
+process.env.OPTIONS_PROVIDER = 'cboe';
+process.env.OPTIONS_CACHE_TTL_MS = '0';
+
 let pass = 0, fail = 0;
 async function t(name, fn) {
   try { await fn(); pass++; console.log('  ✓', name); }

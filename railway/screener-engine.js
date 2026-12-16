@@ -23,7 +23,8 @@ import {
   SCREENER_MIN_DTE,
 } from './vanna_analyzer.js';
 
-const CBOE_BASE  = 'https://cdn.cboe.com/api/global/delayed_quotes/options';
+import { fetchOptionChain } from './option-chain.js';
+
 const YAHOO_BASE = 'https://query1.finance.yahoo.com/v8/finance/chart';
 
 // ============================================
@@ -46,17 +47,21 @@ function jitteredDelay(baseMs, jitterMs = 500) {
   return sleep(baseMs + Math.random() * jitterMs);
 }
 
+// 종목 사이 대기. CBOE는 IP 차단 방지로 길게, Marketdata는 요청 제한기(option-chain.js)가
+// 속도를 맞추므로 짧게. 연속 실패가 이 횟수를 넘으면 스캔/수집을 중단한다.
+const MAX_FAIL_STREAK = 15;
+function scanPacing() {
+  const legacy = (process.env.OPTIONS_PROVIDER || 'marketdata').toLowerCase() === 'cboe';
+  return legacy
+    ? { base: 3000, jitter: 1500, burstEvery: 10, collectBase: 1200, collectJitter: 500 }
+    : { base: 300,  jitter: 300,  burstEvery: 0,  collectBase: 300,  collectJitter: 300 };
+}
+
 // ============================================
-// CBOE 옵션 체인 fetch
+// 옵션 체인 fetch (공급자는 option-chain.js가 결정)
 // ============================================
 async function fetchCBOEChain(symbol) {
-  const url = `${CBOE_BASE}/${encodeURIComponent(symbol)}.json`;
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-    signal:  AbortSignal.timeout(15000),
-  });
-  if (!res.ok) throw new Error(`CBOE HTTP ${res.status} for ${symbol}`);
-  return res.json();
+  return fetchOptionChain(symbol);
 }
 
 // ============================================
@@ -346,10 +351,10 @@ function calcSqueeze(rows, targetStrike) {
 export async function analyzeSymbol(symbol) {
   const raw = await fetchCBOEChain(symbol);
   const all = raw?.data?.options ?? [];
-  if (!all.length) throw new Error(`CBOE: ${symbol} 옵션 데이터 없음`);
+  if (!all.length) throw new Error(`옵션체인: ${symbol} 옵션 데이터 없음`);
 
   const spot = raw?.data?.current_price ?? raw?.data?.close ?? null;
-  if (!spot) throw new Error(`CBOE: ${symbol} 현재가 없음`);
+  if (!spot) throw new Error(`옵션체인: ${symbol} 현재가 없음`);
 
   // filterOptionsScreener: DTE 3~60, OI > 0 (기존 지표용). 0~2DTE는 아래에서 따로 집계
   // aggregateByExpiry: 만기별 집계, ivCount 방식, calcGreeks BS 재계산
@@ -537,6 +542,8 @@ export async function runScreenerCollection(cfWorkerUrl, cronSecret, symbols, on
 
   console.log(`[screener] 수집 시작 — ${symbols.length}개 종목 (${updatedAt})`);
 
+  let collectFailStreak = 0;
+
   for (let i = 0; i < symbols.length; i++) {
     const sym = typeof symbols[i] === 'string' ? symbols[i] : symbols[i].symbol ?? symbols[i];
 
@@ -559,18 +566,26 @@ export async function runScreenerCollection(cfWorkerUrl, cronSecret, symbols, on
         throw new Error(saveResult.error);
       }
 
+      collectFailStreak = 0;
     } catch (err) {
       console.error(`[${sym}] 오류:`, err.message);
       errors.push({ symbol: sym, error: err.message });
+      collectFailStreak++;
     }
 
     if (onProgress) {
       onProgress({ done: i + 1, total: symbols.length, errors: errors.length });
     }
 
+    if (collectFailStreak >= MAX_FAIL_STREAK) {
+      console.error(`[screener] 연속 ${MAX_FAIL_STREAK}회 실패 — 수집 중단 (공급자/토큰/크레딧 확인)`);
+      break;
+    }
+
     // 마지막 종목 이후에는 딜레이 불필요
     if (i < symbols.length - 1) {
-      await jitteredDelay(1200, 500);
+      const pace = scanPacing();
+      await jitteredDelay(pace.collectBase, pace.collectJitter);
     }
   }
 
@@ -637,11 +652,14 @@ export async function runWatchlistScan(cfWorkerUrl, cronSecret, onProgress) {
 
   console.log(`[watchlist] 스캔 시작 — ${candidates.length}개 후보`);
 
+  let failStreak = 0;
+
   for (let i = 0; i < candidates.length; i++) {
     const sym = typeof candidates[i] === 'string' ? candidates[i] : candidates[i].ticker;
 
     try {
       const { rows, saveRows, callWall, upside, squeeze, spot, vannaMetrics } = await analyzeSymbol(sym);
+      failStreak = 0;
       // 편입 기준: concentration_count >= 2 AND vanna_limit >= spot x 1.05
       const isCallWall = callWall.concentration_count >= 2 &&
         vannaMetrics.vanna_limit != null &&
@@ -703,18 +721,26 @@ export async function runWatchlistScan(cfWorkerUrl, cronSecret, onProgress) {
     } catch (err) {
       console.error(`[watchlist] ${sym} 오류:`, err.message);
       errors.push({ symbol: sym, error: err.message });
+      failStreak++;
     }
 
     if (onProgress) {
       onProgress({ done: i + 1, total: candidates.length, promoted: promoted.length, errors: errors.length });
     }
 
-    // 요청 분산: 기본 3000ms + 랜덤 지터 (IP 차단 방지)
-    if (i < candidates.length - 1) {
-      await jitteredDelay(3000, 1500);
+    // 공급자 장애/토큰 오류/크레딧 소진이면 남은 종목에 같은 실패를 반복하지 않고 중단
+    if (failStreak >= MAX_FAIL_STREAK) {
+      console.error(`[watchlist] 연속 ${MAX_FAIL_STREAK}회 실패 — 스캔 중단 (공급자/토큰/크레딧 확인)`);
+      break;
+    }
 
-      // 10종목마다 10초 추가 휴식 (버스트 방지)
-      if ((i + 1) % 10 === 0) {
+    // 요청 분산 (공급자별 간격은 scanPacing 참고)
+    if (i < candidates.length - 1) {
+      const pace = scanPacing();
+      await jitteredDelay(pace.base, pace.jitter);
+
+      // N종목마다 추가 휴식 (버스트 방지, CBOE 시절 설정; Marketdata는 0이라 건너뜀)
+      if (pace.burstEvery > 0 && (i + 1) % pace.burstEvery === 0) {
         console.log(`[watchlist] 버스트 방지 대기 (${i + 1}/${candidates.length})...`);
         await sleep(10000);
       }
@@ -758,7 +784,15 @@ export async function pruneWatchlistGroup(cfWorkerUrl, cronSecret) {
   const promoted = [];
   const kept     = [];
 
-  for (const row of (tickers ?? [])) {
+  // 연속 실패 차단: 공급자 장애·토큰 오류·크레딧 소진이면 수백 종목 로그만 쏟지 않고 중단.
+  // (실패한 종목은 삭제하지 않고 유지하므로 중단해도 데이터는 안전)
+  const MAX_CONSECUTIVE_FAILS = 10;
+  let consecutiveFails = 0;
+  let aborted = false;
+  const list = tickers ?? [];
+
+  for (let idx = 0; idx < list.length; idx++) {
+    const row = list[idx];
     const spot       = row.spot_price ?? 0;
     const vannaLimit = row.vanna_limit ?? null;
     const groupCode  = row.group_code;
@@ -766,6 +800,7 @@ export async function pruneWatchlistGroup(cfWorkerUrl, cronSecret) {
 
     try {
       const { vannaMetrics, vannaMetricsEx } = await analyzeSymbol(row.ticker);
+      consecutiveFails = 0;
       const vannaLimitFull = vannaMetrics?.vanna_limit ?? null;
       const vannaLimitEx   = vannaMetricsEx?.vanna_limit ?? null;
 
@@ -817,11 +852,21 @@ export async function pruneWatchlistGroup(cfWorkerUrl, cronSecret) {
     } catch (e) {
       console.warn(`[prune] ${row.ticker} 분석 실패:`, e.message);
       kept.push(row.ticker);
+      consecutiveFails++;
+      if (consecutiveFails >= MAX_CONSECUTIVE_FAILS) {
+        aborted = true;
+        console.error(`[prune] 연속 ${MAX_CONSECUTIVE_FAILS}회 실패 — 공급자/토큰/크레딧 확인 필요, 나머지 ${list.length - idx - 1}개는 건너뛰고 유지`);
+        for (const r of list.slice(idx + 1)) kept.push(r.ticker);
+        break;
+      }
     }
+
+    // 종목 사이 간격 (공급자 속도 제한 완화)
+    if (idx < list.length - 1) await jitteredDelay(400, 300);
   }
 
-  console.log(`[prune] 완료 — 제거 ${removed.length}개, MONITOR 이동 ${promoted.length}개, 유지 ${kept.length}개`);
-  return { ok: true, removed, promoted, kept: kept.length };
+  console.log(`[prune] 완료${aborted ? '(중단)' : ''} — 제거 ${removed.length}개, MONITOR 이동 ${promoted.length}개, 유지 ${kept.length}개`);
+  return { ok: !aborted, aborted, removed, promoted, kept: kept.length };
 }
 
 // ============================================

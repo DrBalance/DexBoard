@@ -321,7 +321,7 @@ return res.json();
 // 스크리너 수집 엔진
 // ─────────────────────────────────────────────────────────────────
 
-// 동시 수집 제한 -- CBOE rate limit 방지
+// 동시 수집 제한 (실제 요청 속도는 option-chain.js 제한기가 한 번 더 조절)
 async function batchCollect(symbols, concurrency = 5) {
 const results = [];
 const errors  = [];
@@ -343,7 +343,7 @@ for (let j = 0; j < settled.length; j++) {
   }
 }
 
-// CBOE 요청 간격 -- 배치 사이 200ms 대기
+// 배치 사이 200ms 대기
 if (i + concurrency < symbols.length) {
   await sleep(200);
 }
@@ -1537,7 +1537,7 @@ async function processLivePrices(prices) {
 
     // 돌파 종목 → CBOE 재조회 + rollup-check
     for (const { sym, newSpot, targetStrike } of breached) {
-      console.log(`[livePrices] 돌파: ${sym} $${newSpot} > $${targetStrike} → CBOE 재조회`);
+      console.log(`[livePrices] 돌파: ${sym} $${newSpot} > $${targetStrike} → 옵션체인 재조회`);
       try {
         const result = await analyzeSymbol(sym);
         const { rows, saveRows, callWall, upside: newUpside, squeeze, spot } = result;
@@ -1559,7 +1559,7 @@ async function processLivePrices(prices) {
         }
         await sleep(1500 + Math.random() * 500);
       } catch (e) {
-        console.warn(`[livePrices] ${sym} CBOE 재조회 실패:`, e.message);
+        console.warn(`[livePrices] ${sym} 옵션체인 재조회 실패:`, e.message);
       }
     }
 

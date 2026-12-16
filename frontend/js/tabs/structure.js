@@ -390,7 +390,7 @@ function showOneTimePrompt(symbol) {
         ${symbol} 저장된 데이터가 없습니다
       </div>
       <div style="font-size:13px;color:var(--color-text-secondary);line-height:1.6">
-        지금 바로 CBOE에서 실시간 데이터를 조회할 수 있습니다.<br>
+        지금 바로 옵션체인 데이터를 조회할 수 있습니다.<br>
         지속적인 모니터링을 원하시면 스크리너에 추가하세요.
       </div>
       <label style="
@@ -424,7 +424,7 @@ async function loadOneTime(ticker) {
   const addToScreener = addChk?.checked ?? false;
 
   if (btn) { btn.disabled = true; btn.textContent = '조회 중...'; }
-  if (msg) msg.textContent = 'CBOE에서 데이터 수집 중... (약 5~10초 소요)';
+  if (msg) msg.textContent = '옵션체인 데이터 수집 중... (약 5~10초 소요)';
 
   try {
     const res  = await fetch(`${RAILWAY_URL}/analyze-symbol`, {
