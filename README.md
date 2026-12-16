@@ -8,7 +8,7 @@
 ## 아키텍처
 
 ```
-CBOE cdn API (15분 지연, 무료)
+옵션체인 공급자 (Marketdata.app, 15분 지연) — railway/option-chain.js 어댑터
   └─→ Railway (Node.js, $5/월)
         ├─ 옵션체인 수집 → 필터링 (ATM ±10%, DTE ≤60)
         ├─ Black-Scholes Vanna / Charm 계산
@@ -29,7 +29,7 @@ Yahoo Finance (VIX)      ─→ CF Workers Cron ─→ KV snapshot:1min
 DexBoard/
 ├── railway/            ← Railway Node.js 서비스
 │   ├── index.js        ← HTTP 서버 (POST /calculate)
-│   ├── vanna_analyzer.js ← CBOE fetch + BS Greeks + DEX calc + KV write
+│   ├── vanna_analyzer.js ← 옵션체인 fetch(option-chain.js) + BS Greeks + DEX calc + KV write
 │   ├── package.json
 │   └── .env.example
 └── cloudflare/         ← CF Workers
@@ -61,6 +61,11 @@ cd DexBoard
 | `CF_KV_SECRET` | CF Workers ↔ Railway 공유 시크릿 |
 | `CRON_SECRET` | CF Workers → Railway 인증 시크릿 |
 | `PORT` | Railway가 자동 설정 (건드리지 않아도 됨) |
+| `MARKETDATA_TOKEN` | Marketdata.app API 토큰 (필수 — 코드/깃에 넣지 말고 Railway 변수로만) |
+| `OPTIONS_PROVIDER` | `marketdata`(기본) 또는 `cboe`(롤백용, 현재 CBOE 차단 중) |
+| `MARKETDATA_MODE` | `cached`(기본, 호출당 1크레딧) / `live`(계약당 1크레딧 — 비추천) |
+| `MARKETDATA_MAXAGE` | 선택. cached 데이터 허용 연령(예: `5min`) |
+| `MARKETDATA_CONCURRENCY`, `MARKETDATA_MIN_INTERVAL_MS` | 동시 요청 수(기본 2) / 요청 시작 간격(기본 250ms) |
 
 ---
 

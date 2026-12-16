@@ -6,7 +6,9 @@
 // ─────────────────────────────────────────────────────────────────
 // Environment
 // ─────────────────────────────────────────────────────────────────
-const CBOE_BASE    = process.env.CBOE_BASE    || "https://cdn.cboe.com/api/global/delayed_quotes/options";
+import { fetchOptionChain } from "./option-chain.js";
+
+// 옵션체인 공급자는 option-chain.js가 담당 (OPTIONS_PROVIDER: marketdata | cboe)
 const CF_KV_URL    = process.env.CF_KV_URL;
 const CF_KV_SECRET = process.env.CF_KV_SECRET || "";
 const CRON_SECRET  = process.env.CRON_SECRET  || "";
@@ -252,16 +254,10 @@ return true;
 }
 
 // ─────────────────────────────────────────────────────────────────
-// Fetch CBOE option chain (단일 심볼)
+// 옵션체인 fetch (단일 심볼) — 함수 이름은 호환을 위해 유지
 // ─────────────────────────────────────────────────────────────────
 export async function fetchCBOESymbol(symbol) {
-const url = `${CBOE_BASE}/${symbol}.json`;
-const res = await fetch(url, {
-headers: { "User-Agent": "DexBoard/1.0" },
-signal: AbortSignal.timeout(15_000),
-});
-if (!res.ok) throw new Error(`CBOE fetch failed for ${symbol}: ${res.status}`);
-return res.json();
+return fetchOptionChain(symbol);
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -662,10 +658,10 @@ skew_strength:     totalCallPremium,
 export async function collectSymbol(symbol, date) {
 const raw = await fetchCBOESymbol(symbol);
 const all = raw?.data?.options ?? [];
-if (!all.length) throw new Error(`CBOE: ${symbol} 옵션 데이터 없음`);
+if (!all.length) throw new Error(`옵션체인: ${symbol} 옵션 데이터 없음`);
 
 const spot = raw?.data?.current_price;
-if (!spot) throw new Error(`CBOE: ${symbol} 현재가 없음`);
+if (!spot) throw new Error(`옵션체인: ${symbol} 현재가 없음`);
 
 const rows = aggregateByExpiry(all, spot);
 if (!rows.length) throw new Error(`${symbol}: 60DTE 이내 데이터 없음`);
@@ -707,20 +703,17 @@ return { symbol, spot, date, rows, strikeRows };
 // 2. 신규 dex:spy:0dte KV 저장 (0DTE만, oi15m/oiOpen 포함)
 // ─────────────────────────────────────────────────────────────────
 async function fetchCBOE() {
-const url = `${CBOE_BASE}/SPY.json`;
-const res = await fetch(url, { headers: { "User-Agent": "DexBoard/1.0" } });
-if (!res.ok) throw new Error(`CBOE fetch failed: ${res.status}`);
-return res.json();
+return fetchOptionChain("SPY");
 }
 
 export async function calculateAndStore() {
 // 1. CBOE 옵션체인 fetch
 const raw = await fetchCBOE();
 const all = raw?.data?.options ?? [];
-if (all.length === 0) throw new Error("CBOE returned empty options array");
+if (all.length === 0) throw new Error("옵션체인이 비어 있습니다 (SPY)");
 
 const spot = raw?.data?.current_price;
-if (!spot) throw new Error("CBOE current_price 없음");
+if (!spot) throw new Error("옵션체인 current_price 없음 (SPY)");
 console.log(`[Calc] spot=${spot}`);
 
 // 저장 기준일: Twelve Data 기준 다음 거래일 (= 0DTE 만기일)
