@@ -161,9 +161,9 @@ async function _loadRecent() {
     const data = res.ok ? await res.json() : null;
     const list = (data?.symbols ?? []).map(x => x.symbol).filter(normalizeSymbol);
     box.innerHTML = list.length
-      ? '<span style="font-size:11px;color:var(--text3);align-self:center">최근</span>' +
+      ? '<span style="font-size:13px;color:var(--text2);align-self:center">최근</span>' +
         list.map(s => `<button class="toggle-btn sj-recent-btn" data-sym="${s}"
-          style="font-family:var(--mono);font-size:11px;padding:2px 8px">${s}</button>`).join('')
+          style="font-family:var(--mono);font-size:13px;padding:3px 10px">${s}</button>`).join('')
       : '';
     box.querySelectorAll('.sj-recent-btn').forEach(b =>
       b.addEventListener('click', () => _lookup(b.dataset.sym)));
