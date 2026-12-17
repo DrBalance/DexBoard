@@ -4,6 +4,7 @@
  * 핵심 변경:
  *  - 만기를 날짜 단위로 선택 (체크박스 + 가중치 입력)
  *  - Apply 버튼 → 메모리(_rawData)에서 필터/합산 → 재렌더링 (API 재호출 없음)
+ *    체크·가중치는 Apply 전까지 패널 사본(_draft)에만 남고, 현재가 갱신은 반영된 선택만 쓴다
  *  - 멀티행 히트맵 (만기별 행 + 합산 행) -- Canvas 직접 렌더링
  *  - Call/Put DEX 바 차트 (Chart.js)
  *  - 전체 Strike 원본 테이블 (2개월 이내)
@@ -16,6 +17,7 @@
 import { bindToggle } from '../tabs.js';
 import { CF_API } from '../config.js';
 import { renderHeatmap, updateHeatmapSpot } from '../heatmap.js';
+import { commitSelection, enabledExpiries, describeSelection } from '../expiry-select.js';
 import { calculateTermStructure, renderTermStructure, renderDexTermStructure, classifyExpiry, renderVannaDistChart } from '../options-charts.js';
 
 const WORKER_URL = CF_API;
@@ -53,7 +55,8 @@ export function createMarketView(cfg) {
   let _rawData          = null;
   let _spot             = 0;
   let _symbol           = cfg.defaultSymbol ?? null;
-  let _expiryConfig     = {};
+  let _expiryConfig     = {};     // 화면에 반영된 만기 선택 (Apply 뒤)
+  let _draft            = {};     // 패널에서 고치는 중인 만기 선택
   let _pollTimer        = null;
   let _selectedExpiry   = null;   // 만기별 히트맵에서 선택된 만기
   let _loadToken        = 0;
@@ -68,7 +71,7 @@ export function createMarketView(cfg) {
       });
     }
 
-    _el('mk-apply-btn')?.addEventListener('click', _apply);
+    _el('mk-apply-btn')?.addEventListener('click', _onApply);
     _el('mk-select-all-btn')?.addEventListener('click', () => _setAllEnabled(true));
     _el('mk-deselect-btn')?.addEventListener('click', () => _setAllEnabled(false));
     _el('mk-reset-btn')?.addEventListener('click', _resetWeights);
@@ -86,6 +89,7 @@ export function createMarketView(cfg) {
     if (symbol && symbol !== _symbol) {
       _symbol = symbol;
       _expiryConfig = {};
+      _draft = {};
       _selectedExpiry = null;
     }
     return _load(opts);
@@ -167,6 +171,12 @@ export function createMarketView(cfg) {
     existing.forEach(e => {
       if (!expirations[e]) delete _expiryConfig[e];
     });
+
+    // 패널 쪽 사본: 새 만기만 더하고, 고치던 값은 그대로 둔다
+    Object.keys(_draft).forEach(e => { if (!_expiryConfig[e]) delete _draft[e]; });
+    Object.entries(_expiryConfig).forEach(([e, c]) => {
+      if (!_draft[e]) _draft[e] = { ...c };
+    });
   }
 
   // ── 만기 선택 패널 렌더링 ─────────────────────────────────
@@ -174,7 +184,7 @@ export function createMarketView(cfg) {
     const container = _el('mk-expiry-panel');
     if (!container) return;
 
-    const sorted = Object.entries(_expiryConfig)
+    const sorted = Object.entries(_draft)
       .sort(([a], [b]) => a.localeCompare(b));
 
     container.innerHTML = sorted.map(([expiry, cfg]) => {
@@ -201,12 +211,13 @@ export function createMarketView(cfg) {
     container.querySelectorAll('.mk-chk').forEach(chk => {
       chk.addEventListener('change', (e) => {
         const exp = e.target.dataset.expiry;
-        _expiryConfig[exp].enabled = e.target.checked;
+        _draft[exp].enabled = e.target.checked;
         const inp = container.querySelector(`.mk-weight-input[data-expiry="${exp}"]`);
         if (inp) {
           inp.disabled = !e.target.checked;
           inp.style.opacity = e.target.checked ? 1 : 0.4;
         }
+        _renderApplyStatus();
       });
     });
 
@@ -214,9 +225,25 @@ export function createMarketView(cfg) {
       inp.addEventListener('input', (e) => {
         const exp = e.target.dataset.expiry;
         const val = parseFloat(e.target.value);
-        if (!isNaN(val) && val >= 0) _expiryConfig[exp].weight = val;
+        if (!isNaN(val) && val >= 0) _draft[exp].weight = val;
+        _renderApplyStatus();
       });
     });
+    _renderApplyStatus();
+  }
+
+  // 패널 위 한 줄: 반영된 만기 수, 또는 Apply가 아직이라는 안내
+  function _renderApplyStatus() {
+    const el = _el('mk-apply-status');
+    if (el) el.textContent = describeSelection(_draft, _expiryConfig);
+  }
+
+  // Apply 버튼: 패널에서 고친 선택을 반영하고 선택만기에 걸린 화면을 모두 다시 그린다
+  function _onApply() {
+    commitSelection(_draft, _expiryConfig);
+    _apply();
+    if (_rawData) _renderExpiryHeatmapPanel(_rawData.expirations);
+    _renderApplyStatus();
   }
 
   // ── Apply ─────────────────────────────────────────────────
@@ -330,7 +357,10 @@ export function createMarketView(cfg) {
       .filter(([, cfg]) => cfg.enabled)
       .sort(([a], [b]) => a.localeCompare(b));
 
-    if (!enabledExpiries.length) return;
+    if (!enabledExpiries.length) {
+      container.innerHTML = '<div style="color:var(--text3);font-size:12px;padding:8px">선택된 만기가 없어요</div>';
+      return;
+    }
 
     // ── 레이아웃 상수 ──────────────────────────────────────
     const ROW_H    = 28;
@@ -844,14 +874,15 @@ export function createMarketView(cfg) {
     const container = _el('mk-expiry-heatmap');
     if (!btnGroup || !container) return;
 
-    // 60DTE 이내 만기만 버튼으로 표시
-    const sorted = Object.keys(expirations)
-      .filter(exp => _calcDTE(exp, new Date()) <= 60)
-      .sort();
+    // 만기 선택에서 반영된 만기만 버튼으로 표시 (Apply를 따라간다)
+    const sorted = enabledExpiries(_expiryConfig).filter(exp => expirations[exp]);
 
     if (!sorted.length) {
-      btnGroup.innerHTML = '<span style="font-size:12px;color:var(--text3)">만기 데이터 없음</span>';
+      const msg = Object.keys(expirations).length ? '선택된 만기가 없어요' : '만기 데이터 없음';
+      btnGroup.innerHTML = `<span style="font-size:12px;color:var(--text3)">${msg}</span>`;
       container.innerHTML = '';
+      const flipInfo = _el('mk-ehm-flip');
+      if (flipInfo) flipInfo.textContent = '';
       return;
     }
 
@@ -957,14 +988,14 @@ export function createMarketView(cfg) {
 
   // ── 헬퍼 ──────────────────────────────────────────────────
   function _setAllEnabled(flag) {
-    Object.keys(_expiryConfig).forEach(e => { _expiryConfig[e].enabled = flag; });
+    Object.keys(_draft).forEach(e => { _draft[e].enabled = flag; });
     _renderExpiryPanel();
   }
 
   function _resetWeights() {
-    Object.keys(_expiryConfig).forEach(e => {
-      _expiryConfig[e].weight  = 1.0;
-      _expiryConfig[e].enabled = true;
+    Object.keys(_draft).forEach(e => {
+      _draft[e].weight  = 1.0;
+      _draft[e].enabled = true;
     });
     _renderExpiryPanel();
   }
