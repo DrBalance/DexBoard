@@ -11,6 +11,7 @@
 // 결과
 //   features.csv  날짜·종목별 판단 값 (features.mjs의 COLUMNS)
 //   closes.csv    종목별 종가 (채점용)
+//   vix.csv       VIX 일별 종가 (최근 60일, 채점용)
 //   summary.json  받은 종목 수, 실패 종목, 날짜 범위
 // ============================================
 
@@ -55,6 +56,17 @@ async function main() {
   cw.write('symbol,date,close\n');
   for (const sym of symbols) for (const c of (allCloses[sym] ?? [])) cw.write(`${sym},${c.date},${c.close}\n`);
   cw.end();
+
+  // VIX 일별 종가 (조회 탭 D·Van이 VIX 방향으로 칸 색을 뒤집는 것을 채점할 때 씀). 없어도 계속
+  try {
+    const vj = await getJson(`${WORKER}/d1/spy-daily-close`, 2);
+    const vrows = (vj.rows ?? []).filter(r => r.date && r.vix_close != null)
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    writeFileSync(join(OUT, 'vix.csv'), 'date,vix_close\n' + vrows.map(r => `${r.date},${r.vix_close}`).join('\n') + '\n');
+    console.log(`VIX 일별 종가 ${vrows.length}일`);
+  } catch (e) {
+    console.log(`VIX 일별 종가 못 받음: ${e.message}`);
+  }
 
   const fw = createWriteStream(join(OUT, 'features.csv'));
   fw.write(COLUMNS.join(',') + '\n');
