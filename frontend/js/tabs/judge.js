@@ -76,7 +76,9 @@ async function _load() {
         if (m) _metrics[t.symbol] = m;
       } catch (e) { console.warn('[judge] analyze 실패', t.symbol, e); }
     }
-    _indexSyms = Object.values(_metrics).filter(m => m.groups.includes('INDEX')).map(m => m.symbol);
+    // 지수: INDEX 그룹이 없어도 SPY·QQQ·IWM·DIA는 지수로 본다 (없으면 첫 종목이 지수 자리에 올라감)
+    _indexSyms = Object.values(_metrics).filter(m => _isIndex(m)).map(m => m.symbol)
+      .sort((a, b) => _indexRank(a) - _indexRank(b));
     if (!_indexSym || !_metrics[_indexSym]) {
       _indexSym = _indexSyms.includes('SPY') ? 'SPY' : (_indexSyms[0] ?? Object.keys(_metrics)[0] ?? null);
     }
@@ -89,6 +91,10 @@ async function _load() {
     _loading = false;
   }
 }
+
+const INDEX_SYMS = ['SPY', 'QQQ', 'IWM', 'DIA'];
+function _isIndex(m) { return m.groups.includes('INDEX') || INDEX_SYMS.includes(m.symbol); }
+function _indexRank(s) { const i = INDEX_SYMS.indexOf(s); return i < 0 ? 99 : i; }
 
 function _ctx(sym) {
   const rows = _closes[sym] ?? [];
@@ -131,7 +137,7 @@ function _render() {
       <button class="jd-btn" id="jd-refresh">↻ 새로고침</button>
     </div>
     ${!_closesOk ? `<div class="jd-note">종가 데이터를 못 불러와 실현변동성(IV − 실현) 조건은 빼고 판단했습니다.</div>` : ''}
-    ${!ivDir ? `<div class="jd-note">SPY IV 이력이 아직 부족해 IV 방향은 VIX 5일 방향으로 대신 봤습니다.</div>` : ''}
+    ${!ivDir ? `<div class="jd-note">SPY IV 이력이 아직 부족해 IV 방향은 VIX 5일 방향으로 대신 봤습니다. 옵션 데이터 공급자를 ${JUDGE_THRESHOLDS.ivHistSince.slice(5).replace('-', '/')}에 바꿔 그 전 IV와는 비교하지 않습니다.</div>` : ''}
 
     ${_subject ? `<button class="jd-back" id="jd-back">← ${_esc(_indexSym ?? '지수')} 화면으로</button>` : ''}
 
@@ -344,7 +350,7 @@ function _renderStrategy(m) {
 // ── 종목 스캔 ────────────────────────────────────────────────────
 function _renderScan(idx) {
   const s = STRATEGIES[idx.regime.key];
-  const list = Object.values(_metrics).filter(m => !m.groups.includes('INDEX'));
+  const list = Object.values(_metrics).filter(m => !_isIndex(m));
   const scored = list.map(m => ({ m, sc: scanScore(m, s.key, idx.regime.key) }));
   const fit = scored.filter(x => x.sc.fit).sort((a, b) => b.sc.score - a.sc.score);
   const rest = scored.filter(x => !x.sc.fit).sort((a, b) => a.m.symbol.localeCompare(b.m.symbol));
