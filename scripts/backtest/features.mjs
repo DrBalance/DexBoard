@@ -99,6 +99,7 @@ export function featureRows(symbol, historyByDate, closes) {
       hm_red_up: round(hm.redUp), hm_red_dn: round(hm.redDn),
       hm_exp_n: hm.expN, hm_call_align: hm.callAlign, hm_call_align_pct: round(hm.callAlignPct),
       hm_put_align: hm.putAlign, hm_put_align_pct: round(hm.putAlignPct),
+      hv_type: hm.vType, hv_mag: round(hm.vMag), hv_ceil_pct: round(hm.vCeil), hv_floor_pct: round(hm.vFloor),
     });
   }
   return rows;
@@ -114,15 +115,22 @@ export function featureRows(symbol, historyByDate, closes) {
 //   call_align / call_align_pct : 만기 줄의 콜 네모(M)가 가장 많이 겹친 행사가의 만기 수와 현재가 위 거리(%)
 //   put_align  / put_align_pct  : 풋 네모(m)가 가장 많이 겹친 행사가의 만기 수와 현재가 아래 거리(%)
 export const HM_STRONG = 0.5;
+const MIN_T_Y = 15 / (365 * 24 * 60);   // judge-engine과 같은 15분
+const DAY_Y_ = 1 / 365;
+function callDelta(S, K, T, iv) {
+  if (T <= 0) return S > K ? 1 : S < K ? 0 : 0.5;
+  return bsGreeks(S, K, Math.max(T, MIN_T_Y) * 365, iv).delta;
+}
 export function heatmapLevels(S, legs, { maxDte = 60, range = 0.3, strong = HM_STRONG } = {}) {
   const out = { cur: null, max: null, greenUp: null, greenDn: null, redUp: null, redDn: null,
-    expN: 0, callAlign: null, callAlignPct: null, putAlign: null, putAlignPct: null };
+    expN: 0, callAlign: null, callAlignPct: null, putAlign: null, putAlignPct: null,
+    vType: null, vMag: null, vCeil: null, vFloor: null };
   const byK = new Map();
   const byExp = new Map();   // 만기 → (행사가 → DEX)
   for (const l of legs) {
     if (l.T * 365 > maxDte + 0.5) continue;
     if (l.K < S * (1 - range) || l.K > S * (1 + range)) continue;
-    const g = bsGreeks(S, l.K, Math.max(l.T, 1 / (365 * 24 * 60)) * 365, l.iv);
+    const g = bsGreeks(S, l.K, Math.max(l.T, MIN_T_Y) * 365, l.iv);
     const dOpt = l.put ? g.delta - 1 : g.delta;
     const v = dOpt * l.oi * 100 * S / 1e6;
     byK.set(l.K, (byK.get(l.K) ?? 0) + v);
@@ -150,6 +158,41 @@ export function heatmapLevels(S, legs, { maxDte = 60, range = 0.3, strong = HM_S
   const tc = top(callCount), tp = top(putCount);
   if (tc) { out.callAlign = tc[1]; out.callAlignPct = (tc[0] - S) / S * 100; }
   if (tp) { out.putAlign = tp[1]; out.putAlignPct = (S - tp[0]) / S * 100; }
+
+  // 라이브 탭 바나 히트맵(D·Van·D·Chr 마커 줄)을 가장 가까운 만기 하나로 다시 계산
+  //   행사가별 바나 흐름(IV 1pt 하락 때 딜러 헤지)과 하루 참 흐름. 부호 조합이 칸 색:
+  //   둘 다 + → 녹색(1), 둘 다 − → 빨강(−1), 엇갈림 → 노랑(0)
+  //   화면은 VIX가 오르면 부호를 뒤집는다. 뒤집어도 블록 경계는 같아서, 여기선 원래 부호로 적고
+  //   채점할 때 그날 IV 방향으로 뒤집는다.
+  //   vType : 현재가 칸 색, vMag : 현재가 칸 |바나| ÷ 최대 |바나|
+  //   vCeil / vFloor : 현재가가 속한 같은 색 블록이 끝나고 색이 바뀌는 첫 행사가(위·아래)까지 거리(%)
+  const frontT = Math.min(...legs.filter(l => l.T > 0).map(l => l.T));
+  const vk = new Map();
+  for (const l of legs) {
+    if (l.T !== frontT) continue;
+    if (l.K < S * (1 - range) || l.K > S * (1 + range)) continue;
+    const Te = Math.max(l.T, MIN_T_Y);
+    const d0 = callDelta(S, l.K, Te, l.iv);
+    const van = -l.q * (callDelta(S, l.K, Te, Math.max(l.iv - 0.01, 0.005)) - d0);
+    const chr = -l.q * (callDelta(S, l.K, l.T - DAY_Y_, l.iv) - d0);
+    const a = vk.get(l.K) ?? { van: 0, chr: 0 };
+    a.van += van; a.chr += chr; vk.set(l.K, a);
+  }
+  if (vk.size) {
+    const vks = [...vk.keys()].sort((a, b) => a - b);
+    const type = k => { const { van, chr } = vk.get(k); return van > 0 && chr > 0 ? 1 : van <= 0 && chr <= 0 ? -1 : 0; };
+    const vmax = Math.max(...vks.map(k => Math.abs(vk.get(k).van)));
+    const si = vks.reduce((bi, k, i) => Math.abs(k - S) < Math.abs(vks[bi] - S) ? i : bi, 0);
+    const t0 = type(vks[si]);
+    let lo = si, hi = si;
+    while (lo > 0 && type(vks[lo - 1]) === t0) lo--;
+    while (hi < vks.length - 1 && type(vks[hi + 1]) === t0) hi++;
+    out.vType = t0;
+    out.vMag = vmax > 0 ? Math.abs(vk.get(vks[si]).van) / vmax : null;
+    // 블록 밖 첫 행사가(색이 바뀌는 곳)까지. 없으면 빈칸
+    out.vCeil = hi + 1 < vks.length ? (vks[hi + 1] - S) / S * 100 : null;
+    out.vFloor = lo - 1 >= 0 ? (S - vks[lo - 1]) / S * 100 : null;
+  }
   const ks = [...byK.keys()].sort((a, b) => a - b);
   const max = Math.max(...ks.map(k => Math.abs(byK.get(k))));
   if (!(max > 0)) return out;
@@ -181,6 +224,7 @@ export const COLUMNS = [
   'dex', 'dex_call', 'dex_put', 'vanna1', 'charm1d', 'next_dex', 'next_charm', 'oi_notional',
   'hm_cur', 'hm_max', 'hm_green_up', 'hm_green_dn', 'hm_red_up', 'hm_red_dn',
   'hm_exp_n', 'hm_call_align', 'hm_call_align_pct', 'hm_put_align', 'hm_put_align_pct',
+  'hv_type', 'hv_mag', 'hv_ceil_pct', 'hv_floor_pct',
 ];
 
 export function toCsvLine(row, cols = COLUMNS) {

@@ -79,6 +79,9 @@ const ha = heatmapLevels(100, al);
 assert('만기 3개', ha.expN === 3);
 assert('콜 네모 3개가 110에 정렬', ha.callAlign === 3 && Math.abs(ha.callAlignPct - 10) < 1e-9, `${ha.callAlign} ${ha.callAlignPct}`);
 assert('풋 네모 2개가 90에 정렬', ha.putAlign === 2 && Math.abs(ha.putAlignPct - 10) < 1e-9, `${ha.putAlign} ${ha.putAlignPct}`);
+assert('바나 칸 색은 −1·0·1', [-1, 0, 1].includes(ha.vType), `vType=${ha.vType}`);
+assert('바나 블록 경계는 위·아래(빈칸 가능)', (ha.vCeil == null || ha.vCeil > 0) && (ha.vFloor == null || ha.vFloor >= 0) && ha.vMag >= 0 && ha.vMag <= 1, `${ha.vCeil} ${ha.vFloor}`);
+assert('기록 행에도 바나 칸', [-1, 0, 1].includes(r.hv_type) && (r.hv_ceil_pct == null || r.hv_ceil_pct > 0), `hv_type=${r.hv_type} ceil=${r.hv_ceil_pct}`);
 assert('빈 다리는 빈칸', heatmapLevels(100, []).cur == null);
 assert('CSV 열 수', toCsvLine(r).split(',').length === COLUMNS.length);
 
