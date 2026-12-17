@@ -96,13 +96,39 @@ function warnIfStale(symbol, updatedMs) {
 // ═════════════════════════════════════════════════════════════
 // 공개 API
 // ═════════════════════════════════════════════════════════════
-export async function fetchOptionChain(symbol) {
+// opts: Marketdata 체인 범위 제한 (선택). 지정하면 expiration=all 대신 이 값으로 요청한다.
+//   { dte: '0-62', minOpenInterest: 1, strikeLimit: 2 }  — SPX처럼 체인이 큰 종목용
+//   CBOE(롤백용)는 opts를 무시한다.
+const CHAIN_OPT_KEYS = ['dte', 'minOpenInterest', 'strikeLimit'];
+const CHAIN_OPT_RE = /^[0-9<>=\-]{1,12}$/;
+
+export function chainParams(opts = {}, mode = 'cached', maxage = '') {
+  const params = new URLSearchParams();
+  let ranged = false;
+  for (const k of CHAIN_OPT_KEYS) {
+    const v = opts?.[k];
+    if (v == null || v === '') continue;
+    const sv = String(v);
+    if (!CHAIN_OPT_RE.test(sv)) throw new Error(`옵션체인: 잘못된 ${k} "${sv}"`);
+    params.set(k, sv);
+    if (k === 'dte') ranged = true;
+  }
+  if (!ranged) params.set('expiration', 'all');
+  if (mode !== 'live') {
+    params.set('mode', 'cached');
+    if (maxage) params.set('maxage', maxage);
+  }
+  return params;
+}
+
+export async function fetchOptionChain(symbol, opts = {}) {
   const sym = String(symbol ?? '').trim().toUpperCase();
   if (!SYMBOL_RE.test(sym)) throw new Error(`옵션체인: 잘못된 심볼 "${symbol}"`);
 
   const provider = (process.env.OPTIONS_PROVIDER || 'marketdata').toLowerCase();
   status.provider = provider;
-  const key = `${provider}:${sym}`;
+  const optKey = CHAIN_OPT_KEYS.filter(k => opts?.[k] != null && opts[k] !== '').map(k => `${k}=${opts[k]}`).join('&');
+  const key = `${provider}:${sym}${optKey ? '?' + optKey : ''}`;
 
   const ttl = cacheTtl();
   const hit = _cache.get(key);
@@ -117,7 +143,7 @@ export async function fetchOptionChain(symbol) {
     for (const [k, v] of _cache) if (now - v.ts >= ttl) _cache.delete(k);
   }
 
-  const promise = (provider === 'cboe' ? fetchCboe(sym) : fetchMarketdata(sym))
+  const promise = (provider === 'cboe' ? fetchCboe(sym) : fetchMarketdata(sym, opts))
     .catch((e) => { _cache.delete(key); throw e; });
   _cache.set(key, { ts: Date.now(), promise });
   return promise;
@@ -140,16 +166,12 @@ async function fetchCboe(symbol) {
 // ═════════════════════════════════════════════════════════════
 // Marketdata.app
 // ═════════════════════════════════════════════════════════════
-async function fetchMarketdata(symbol) {
+async function fetchMarketdata(symbol, opts = {}) {
   const token = process.env.MARKETDATA_TOKEN;
   if (!token) throw new Error('옵션체인: MARKETDATA_TOKEN 환경변수가 없습니다');
 
   const mode = (process.env.MARKETDATA_MODE || 'cached').toLowerCase();
-  const params = new URLSearchParams({ expiration: 'all' });
-  if (mode !== 'live') {
-    params.set('mode', 'cached');
-    if (process.env.MARKETDATA_MAXAGE) params.set('maxage', process.env.MARKETDATA_MAXAGE);
-  }
+  const params = chainParams(opts, mode, process.env.MARKETDATA_MAXAGE || '');
   const url = `${MD_BASE}/v1/options/chain/${encodeURIComponent(symbol)}/?${params}`;
 
   const maxAttempts = 3;

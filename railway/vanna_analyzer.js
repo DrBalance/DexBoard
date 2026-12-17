@@ -263,7 +263,7 @@ return fetchOptionChain(symbol);
 // ─────────────────────────────────────────────────────────────────
 // Write to CF KV
 // ─────────────────────────────────────────────────────────────────
-async function kvPut(key, value) {
+export async function kvPut(key, value) {
 if (!CF_KV_URL) {
 console.warn("CF_KV_URL not set - skipping KV write for", key);
 return;

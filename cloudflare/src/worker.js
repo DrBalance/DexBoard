@@ -11,6 +11,7 @@
 //   GET  /api/trading-date    → 현재 거래일 날짜 (Twelve Data 기준)
 //   GET  /api/v2/closes       → 일별 종가 (판단 탭 실현변동성용, 읽기 전용)
 //   GET  /api/v2/iv-term      → SPY 30·90일 IV 기간구조와 이력 (판단 탭 IV 방향용, 읽기 전용)
+//   GET  /api/v2/spx-chain    → SPX 옵션체인 (판단 탭 SPX+SPY 지수 GEX용, KV chain:spx, 읽기 전용)
 // SCREENER v5 (screened_tickers 기반)
 //   GET  /api/screener/symbols        → screened_tickers 심볼 목록
 //   GET  /api/screener/latest         → daily_screener + screened_tickers JOIN
@@ -969,6 +970,16 @@ export default {
         try { term_hist = (await env.DEX_KV.get("iv:spy:hist", { type: "json" })) ?? []; } catch (_) {}
       }
       return json({ symbol: sym, screener, term_now, term_hist }, 200, corsHeaders);
+    }
+
+    // ── GET /api/v2/spx-chain ───────────────────────────────────
+    // 판단 탭 지수 GEX용 SPX 체인 (KV chain:spx, Railway가 하루 한 번 + 서버 시작 때 저장).
+    // 프런트가 SPX 행사가·OI를 SPY 단위로 바꿔 SPY 체인과 합친다. 없으면 { available: false }
+    if (request.method === "GET" && path === "/api/v2/spx-chain") {
+      let data = null;
+      try { data = await env.DEX_KV.get("chain:spx", { type: "json" }); } catch (_) {}
+      if (!data) return json({ available: false }, 200, corsHeaders);
+      return json({ available: true, ...data }, 200, { ...corsHeaders, "Cache-Control": "public, max-age=300" });
     }
 
     // ── GET /api/v2/chains ────────────────────────────────────────

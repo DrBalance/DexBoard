@@ -6,6 +6,7 @@
 // setInterval 스케줄러   → fetchSnapshot (Yahoo→KV), snapshotOpen, triggerScreener
 
 import http from "http";
+import { collectSpxChain } from "./spx-chain.js";
 import { calculateAndStore, collectSymbol, getTodayET } from "./vanna_analyzer.js";
 import { runScreenerCollection, fetchScreenerSymbols, analyzeSymbol, saveSymbolRows, updateScreenedTicker, runWatchlistScan, pruneWatchlistGroup } from "./screener-engine.js";
 import { fetchChartData, VALID_RESOLUTIONS } from "./chart-api.js";
@@ -1402,6 +1403,13 @@ async function runCollect(symbols, date) {
 
     console.log(`[Screener] 완료 -- 성공: ${result.count}, 실패: ${result.errors}`);
 
+    // 판단 탭 지수 GEX용 SPX 체인 (SPY 판단 데이터와 같은 시점). 실패해도 계속 진행
+    try {
+      await collectSpxChain();
+    } catch (e) {
+      console.warn('[spx-chain] 수집 실패 (계속 진행):', e.message);
+    }
+
     // 트리거 1: 수집 완료 후 is_watchlist 동기화
     try {
       await fetch(`${CF_WORKER_URL}/api/watchlist/sync-is-watchlist`, {
@@ -1995,6 +2003,9 @@ initPrevClose().catch(e => console.error('[prevClose] 초기화 실패:', e.mess
 // 서버 시작 시 즉시 1회 DEX 계산
 console.log('[scheduler] 서버 시작 -- DEX 즉시 1회 실행');
 calculateAndStore().catch(e => console.error('[scheduler] calculateAndStore error (init):', e.message));
+
+// 서버 시작 시 SPX 체인 1회 (판단 탭 지수 GEX). 크레딧 2 (SPX + SPY 현재가)
+collectSpxChain().catch(e => console.warn('[spx-chain] 수집 실패 (init):', e.message));
 }
 
 // ─────────────────────────────────────────────────────────────────

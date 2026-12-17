@@ -4,7 +4,7 @@ import {
   isUsDst, expiryCloseMs, yearsToExpiry, buildLegs, gexAt, exposures, findFlip,
   termStructure, termTrend, realizedVol, vixInfo, regime, vannaGates, charmGate,
   analyze, scanScore, makeContext, STRATEGIES, JUDGE_THRESHOLDS,
-  constantMaturityIv, marketIvInfo,
+  constantMaturityIv, marketIvInfo, combineIndexChains, COMBO_SYMBOL,
 } from './judge-engine.js';
 import { bsGreeks } from './radar-engine.js';
 
@@ -261,6 +261,42 @@ console.log('\n[IV 이력 시작일]');
   assert('공급자 교체 전 이력은 비교에서 뺌 → 5일 변화 없음', a.chg5d === null && a.histDays === 0, `chg5d=${a.chg5d}`);
   const b = marketIvInfo({ scrNow30: 0.203, scrHist: old, today: '2026-12-16', since: null });
   assert('시작일을 끄면 예전처럼 비교', near(b.chg5d, 0.203 / 0.15 - 1, 1e-12));
+}
+
+console.log('\n[SPX + SPY 합치기]');
+{
+  const exp = (date, strikes, atm) => ({ expiry_date: date, dte: 10, expiry_type: 'weekly', atm_iv: atm, strikes });
+  const spxStrikes = [6800, 6900, 7000, 7100, 7200].map(K => ({ strike: K, call_oi: 500 + K / 100, put_oi: 900 - K / 20, call_iv: 0.18, put_iv: 0.22 }));
+  const spx = { ratio: 10, date: '2026-12-16', spx_spot: 7000, expiries: [exp('2026-12-24', spxStrikes, 0.2)] };
+  const spyEmpty = { symbol: 'SPY', spot_price: 700, expiries: [] };
+  const c = combineIndexChains(spyEmpty, spx);
+  assert('합친 종목 이름과 지수 그룹', c.symbol === COMBO_SYMBOL && c.groups === 'INDEX' && c.spot_price === 700);
+  assert('행사가 ÷ 비율, OI × 비율', c.expiries[0].strikes[2].strike === 700 && near(c.expiries[0].strikes[2].call_oi, 570 * 10, 1e-9));
+  // 단위를 바꿔도 달러 노출이 같아야 함
+  const a = exposures(7000, buildLegs(spx.expiries, NOW));
+  const b = exposures(700, buildLegs(c.expiries, NOW));
+  assert('GEX 보존', near(a.gex, b.gex, Math.abs(a.gex) * 1e-9), `${a.gex} vs ${b.gex}`);
+  assert('DEX 보존', near(a.dex, b.dex, Math.abs(a.dex) * 1e-9), `${a.dex} vs ${b.dex}`);
+  assert('참 보존', near(a.charm1d, b.charm1d, Math.abs(a.charm1d) * 1e-6 + 1e-12), `${a.charm1d} vs ${b.charm1d}`);
+  const fa = findFlip(7000, buildLegs(spx.expiries, NOW)), fb = findFlip(700, buildLegs(c.expiries, NOW));
+  assert('플립도 비율만큼', (fa.flip == null && fb.flip == null) || near(fa.flip / 10, fb.flip, 0.05), `${fa.flip} vs ${fb.flip}`);
+
+  // 같은 만기·행사가는 OI 합치고 IV는 OI 가중, ATM IV는 SPY 우선
+  const spy = { symbol: 'SPY', spot_price: 700, expiries: [exp('2026-12-24', [{ strike: 700, call_oi: 1000, put_oi: 0, call_iv: 0.10, put_iv: null }], 0.15)] };
+  const spx2 = { ratio: 10, expiries: [exp('2026-12-24', [{ strike: 7000, call_oi: 100, put_oi: 0, call_iv: 0.20, put_iv: null }], 0.25)] };
+  const m = combineIndexChains(spy, spx2);
+  const s700 = m.expiries[0].strikes[0];
+  assert('OI 합산 1000 + 100×10', s700.call_oi === 2000);
+  assert('IV는 OI 가중 평균', near(s700.call_iv, 0.15, 1e-12), `${s700.call_iv}`);
+  assert('만기 ATM IV는 SPY 값', m.expiries[0].atm_iv === 0.15);
+  assert('SPX 비중 50%', near(m.combo.spxOiShare, 0.5, 1e-12));
+  // 비율이 이상하거나 SPX가 없으면 합치지 않음
+  assert('비율 이상 → null', combineIndexChains(spy, { ratio: 5, expiries: spx2.expiries }) === null);
+  assert('SPX 없음 → null', combineIndexChains(spy, null) === null);
+  // analyze가 합친 종목을 지수로 다룸
+  const ctx = makeContext({ nowMs: NOW, today: '2026-12-15', vixNow: 17, vixHist: [] });
+  const am = analyze(c, { ...ctx, closes: [] });
+  assert('합친 종목 analyze 가능', am && am.groups.includes('INDEX') && am.spot === 700);
 }
 
 console.log(`\n결과: ${passed} 통과, ${failed} 실패`);

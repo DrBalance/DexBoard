@@ -11,7 +11,7 @@
 import { CF_API } from '../config.js';
 import {
   analyze, makeContext, scanScore, STRATEGIES, JUDGE_THRESHOLDS,
-  constantMaturityIv, marketIvInfo,
+  constantMaturityIv, marketIvInfo, combineIndexChains, COMBO_SYMBOL,
 } from '../judge-engine.js';
 
 let _data = null;
@@ -24,6 +24,9 @@ let _indexSym = null;
 let _subject = null;     // null = 지수 화면, 문자열 = 종목 상세
 let _loading = false;
 let _closesOk = false;
+let _combo = null;       // SPX+SPY 합친 지수 정보 { ratio, spxDate, spxSpot, spxOiShare } | null
+let _spxNote = null;     // SPX를 못 합친 이유 (표시용)
+const SPX_MAX_GAP_DAYS = 3;   // SPY 데이터와 SPX 데이터 날짜 차이 허용 (달력일)
 
 const REGIME_CLASS = { compress: 'jd-compress', release: 'jd-release', expand: 'jd-expand', revert: 'jd-revert' };
 const POS_LABEL = { above: '플립 위', band: '중립대 안', below: '플립 아래', unknown: '플립 없음' };
@@ -42,10 +45,11 @@ function _panel() { return document.getElementById('tab-judge'); }
 async function _load() {
   _loading = true;
   try {
-    const [chainsRes, closesRes, ivRes] = await Promise.all([
+    const [chainsRes, closesRes, ivRes, spxRes] = await Promise.all([
       fetch(`${CF_API}/api/v2/chains?near=1`),   // 0~2DTE 근월물 포함
       fetch(`${CF_API}/api/v2/closes?days=45`).catch(() => null),
       fetch(`${CF_API}/api/v2/iv-term?symbol=SPY&days=60`).catch(() => null),   // SPY 30·90일 IV
+      fetch(`${CF_API}/api/v2/spx-chain`).catch(() => null),                    // SPX 체인 (SPY와 합쳐 지수 GEX)
     ]);
     if (!chainsRes.ok) throw new Error(`HTTP ${chainsRes.status}`);
     _data = await chainsRes.json();
@@ -68,6 +72,26 @@ async function _load() {
     });
     _ctxBase = makeContext({ nowMs: Date.now(), today, vixNow: +vixNow || null, vixHist: _data?.vix_hist ?? [], ivTerm });
 
+    // 지수: SPX 옵션을 SPY 단위로 바꿔 SPY 체인과 합친 종목(SPX+SPY)을 만든다
+    _combo = null; _spxNote = null;
+    const spxData = spxRes?.ok ? await spxRes.json().catch(() => null) : null;
+    if (spy && spxData?.available) {
+      const gap = _dayGap(spxData.date, _data?.date);
+      if (gap != null && gap > SPX_MAX_GAP_DAYS) {
+        _spxNote = `SPX 데이터가 ${spxData.date} 것으로 오래돼 SPY만으로 지수를 봤습니다.`;
+      } else {
+        const c = combineIndexChains(spy, spxData);
+        if (c) {
+          _data.tickers = [...(_data.tickers ?? []).filter(t => t.symbol !== COMBO_SYMBOL), c];
+          _combo = c.combo;
+        } else {
+          _spxNote = 'SPX 데이터가 이상해 SPY만으로 지수를 봤습니다.';
+        }
+      }
+    } else if (spy) {
+      _spxNote = 'SPX 체인이 아직 저장되지 않아 SPY만으로 지수를 봤습니다.';
+    }
+
     _metrics = {};
     _detail = {};
     for (const t of (_data.tickers ?? [])) {
@@ -80,7 +104,7 @@ async function _load() {
     _indexSyms = Object.values(_metrics).filter(m => _isIndex(m)).map(m => m.symbol)
       .sort((a, b) => _indexRank(a) - _indexRank(b));
     if (!_indexSym || !_metrics[_indexSym]) {
-      _indexSym = _indexSyms.includes('SPY') ? 'SPY' : (_indexSyms[0] ?? Object.keys(_metrics)[0] ?? null);
+      _indexSym = _indexSyms[0] ?? Object.keys(_metrics)[0] ?? null;   // SPX+SPY → SPY → QQQ …
     }
     _render();
   } catch (err) {
@@ -92,13 +116,19 @@ async function _load() {
   }
 }
 
-const INDEX_SYMS = ['SPY', 'QQQ', 'IWM', 'DIA'];
+const INDEX_SYMS = [COMBO_SYMBOL, 'SPY', 'QQQ', 'IWM', 'DIA'];
 function _isIndex(m) { return m.groups.includes('INDEX') || INDEX_SYMS.includes(m.symbol); }
 function _indexRank(s) { const i = INDEX_SYMS.indexOf(s); return i < 0 ? 99 : i; }
 
 function _ctx(sym) {
-  const rows = _closes[sym] ?? [];
+  const rows = _closes[sym === COMBO_SYMBOL ? 'SPY' : sym] ?? [];   // 합친 지수의 실현변동성은 SPY 종가로
   return { ..._ctxBase, closes: rows.map(r => r.close) };
+}
+
+function _dayGap(a, b) {
+  if (!a || !b) return null;
+  const d = (Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 86_400_000;
+  return Number.isFinite(d) ? Math.abs(d) : null;
 }
 
 function _detailOf(sym) {
@@ -139,6 +169,9 @@ function _render() {
     ${!_closesOk ? `<div class="jd-note">종가 데이터를 못 불러와 실현변동성(IV − 실현) 조건은 빼고 판단했습니다.</div>` : ''}
     ${!ivDir ? `<div class="jd-note">SPY IV 이력이 아직 부족해 IV 방향은 VIX 5일 방향으로 대신 봤습니다. 옵션 데이터 공급자를 ${JUDGE_THRESHOLDS.ivHistSince.slice(5).replace('-', '/')}에 바꿔 그 전 IV와는 비교하지 않습니다.</div>` : ''}
 
+    ${!_subject && _indexSym === COMBO_SYMBOL && _combo ? `<div class="jd-note">지수는 SPX와 SPY 옵션을 합쳐 봅니다. SPX 행사가와 미결제약정을 SPY 단위로 바꿨고(SPX ÷ ${_combo.ratio.toFixed(2)}), 가격은 SPY 기준입니다. 미결제약정의 약 ${Math.round((_combo.spxOiShare ?? 0) * 100)}%가 SPX입니다. SPX 데이터 ${_esc(_combo.spxDate ?? '—')}.</div>` : ''}
+    ${!_subject && _spxNote && _indexSym !== COMBO_SYMBOL ? `<div class="jd-note">${_esc(_spxNote)}</div>` : ''}
+
     ${_subject ? `<button class="jd-back" id="jd-back">← ${_esc(_indexSym ?? '지수')} 화면으로</button>` : ''}
 
     ${subj ? _renderSubject(subj, idx) : '<div class="jd-status">데이터가 있는 종목이 없습니다.</div>'}
@@ -146,7 +179,7 @@ function _render() {
     ${!_subject && idx ? _renderScan(idx) : ''}
 
     <div class="jd-foot">
-      옵션 데이터는 하루 한 번 수집한 0~60일 만기 체인입니다. IV 방향과 기간구조는 SPY 30일·90일 IV(앞뒤 두 만기 사이 총분산 보간)로 보고, 90일 IV는 SPY 전체 만기 데이터에서 따로 쌓습니다. VIX는 참고로만 표시합니다. 임계값은 모두 잠정치이고, 판단 틀은 "DexBoard 판단 틀과 예측 채점표" 문서를 따릅니다.
+      옵션 데이터는 하루 한 번 수집한 0~60일 만기 체인입니다. 지수(SPX+SPY)는 SPX 체인을 SPY 단위로 바꿔 더한 것입니다. IV 방향과 기간구조는 SPY 30일·90일 IV(앞뒤 두 만기 사이 총분산 보간)로 보고, 90일 IV는 SPY 전체 만기 데이터에서 따로 쌓습니다. VIX는 참고로만 표시합니다. 임계값은 모두 잠정치이고, 판단 틀은 "DexBoard 판단 틀과 예측 채점표" 문서를 따릅니다.
     </div>
   </div>`;
 
@@ -195,8 +228,8 @@ function _renderRegime(m) {
     <div class="jd-regime-why">${r.reasons.map(x => `<div>· ${_esc(x)}</div>`).join('')}</div>
   </div>
   <div class="jd-grid">
-    ${_kv('현재가', _px(m.spot))}
-    ${_kv('플립 (제로감마)', m.flip ? _px(m.flip) : (m.flipSide === 'allPositive' ? '±12% 안 전부 양감마' : m.flipSide === 'allNegative' ? '±12% 안 전부 음감마' : '—'))}
+    ${_kv('현재가', _px(m.spot) + _spxEq(m, m.spot))}
+    ${_kv('플립 (제로감마)', m.flip ? _px(m.flip) + _spxEq(m, m.flip) : (m.flipSide === 'allPositive' ? '±12% 안 전부 양감마' : m.flipSide === 'allNegative' ? '±12% 안 전부 음감마' : '—'))}
     ${_kv('플립까지', m.distPct != null ? `${_pct(m.distPct)} (${m.distBands.toFixed(1)}밴드)` : '—', m.distPct >= 0 ? 'jd-pos' : 'jd-neg')}
     ${_kv('위치', POS_LABEL[m.position] ?? '—')}
     ${_kv('중립대', `플립 ±${(m.bandPct * 100).toFixed(2)}% (하루 1σ)`)}
@@ -206,7 +239,7 @@ function _renderRegime(m) {
     ${_kv('IV 30일 (만기 보간)', m.atmIv != null ? `${(m.atmIv * 100).toFixed(1)}%` : '—')}
     ${_kv('실현변동성 21일', m.rv != null ? `${(m.rv * 100).toFixed(1)}%` : '—')}
     ${_kv('IV − 실현', m.ivMinusRv != null ? `${m.ivMinusRv >= 0 ? '+' : ''}${(m.ivMinusRv * 100).toFixed(1)}pt` : '—', m.ivMinusRv == null ? '' : m.ivMinusRv >= 0 ? 'jd-pos' : 'jd-neg')}
-    ${_kv('콜월 / 풋 OI 피크', `${m.callWall ? _px(m.callWall) : '—'} / ${m.putPeak ? _px(m.putPeak) : '—'}`)}
+    ${_kv('콜월 / 풋 OI 피크', `${m.callWall ? _px(m.callWall) : '—'} / ${m.putPeak ? _px(m.putPeak) : '—'}${m.symbol === COMBO_SYMBOL && _combo && (m.callWall || m.putPeak) ? `<span class="jd-muted"> (SPX ${m.callWall ? _int(m.callWall * _combo.ratio) : '—'} / ${m.putPeak ? _int(m.putPeak * _combo.ratio) : '—'})</span>` : ''}`)}
   </div>
   <div class="jd-hint">중립대 안에서는 크기를 줄이고, 종가가 중립대 밖에서 이틀 버티면 국면을 정합니다.</div>`;
 }
@@ -400,6 +433,12 @@ function _m(x) {
   const s = a >= 1000 ? `${(a / 1000).toFixed(2)}B` : a >= 10 ? `${a.toFixed(0)}M` : a >= 1 ? `${a.toFixed(1)}M` : `${a.toFixed(2)}M`;
   return `${x < 0 ? '−' : ''}$${s}`;
 }
+// 합친 지수일 때 SPX 환산값 (SPY 가격 × 비율)
+function _spxEq(m, x) {
+  if (m?.symbol !== COMBO_SYMBOL || !_combo || x == null) return '';
+  return ` <span class="jd-muted">(SPX ${_int(x * _combo.ratio)})</span>`;
+}
+function _int(x) { return Math.round(x).toLocaleString('en-US'); }
 function _px(x) { return x == null ? '—' : `$${_num(x)}`; }
 function _num(x) { return x == null ? '—' : (x >= 100 ? x.toFixed(1) : x.toFixed(2)); }
 function _pct(x) { return `${x >= 0 ? '+' : ''}${(x * 100).toFixed(2)}%`; }
