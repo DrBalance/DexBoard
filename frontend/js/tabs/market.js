@@ -635,18 +635,19 @@ export function createMarketView(cfg) {
 
   // ── 합산 데이터 EM 차트 ───────────────────────────────────
   let _expiryEmInst = null;
+  let _expiryEmSym  = null;   // 줌을 이어 쓸 종목 (종목이 바뀌면 줌을 새로 잡는다)
 
   function _renderExpiryEM(weighted) {
     const el = _el('mk-expiry-em');
     if (!el) return;
 
-    if (!weighted?.length) {
+    const spot = _spot;
+    if (!weighted?.length || !spot) {
+      _expiryEmInst?.detach();
+      _expiryEmInst = null;
       el.innerHTML = '<div style="padding:12px;color:var(--text3);font-size:12px">데이터 없음</div>';
       return;
     }
-
-    const spot = _spot;
-    if (!spot) return;
 
     // weighted 배열을 renderVannaDistChart 형식으로 변환
     // netDex → dex, vanna/gex는 이미 동일 필드명
@@ -658,9 +659,10 @@ export function createMarketView(cfg) {
       avg_iv: null,   // 합산에는 없음 → 폴백 미사용
     }));
 
-    // zoom 상태 유지
-    const prevZoom = _expiryEmInst?._zoomRef ?? null;
+    // zoom 상태 유지 (같은 종목일 때만)
+    const prevZoom = _expiryEmSym === _symbol ? (_expiryEmInst?._zoomRef ?? null) : null;
     _expiryEmInst?.detach();
+    _expiryEmSym = _symbol;
 
     _expiryEmInst = renderVannaDistChart(el, strikes, spot, {
       mode:      'combined',

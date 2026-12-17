@@ -1530,6 +1530,65 @@ Put IV: ${(r.put_iv*100).toFixed(1)}% / Call IV: ${(r.call_iv*100).toFixed(1)}%
 
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Vanna 기반 EM 경계와 차트가 처음 보여 줄 범위
+//
+// 상방 EM = 오른쪽에서 안쪽으로 처음 만나는 '양(+) 바나'가 큰 행사가 (VIX↓ 상승 압력),
+// 하방 EM = 왼쪽에서 안쪽으로 처음 만나는 '음(−) 바나'가 큰 행사가 (VIX↑ 하락 압력).
+// 현재가 아래까지 콜 미결제가 많은 종목은 양 바나가 현재가 아래, 음 바나가 현재가 위에
+// 몰려서 상방 EM < 현재가 < 하방 EM으로 뒤집힌다. 그대로 쓰면 보일 범위 폭이 음수가 되어
+// 행사가가 하나도 안 보이고 차트가 비어 버린다. 그래서 현재가 반대편에 놓인 경계는
+// ATM IV 기준 대칭 EM으로 바꾸고, 보일 범위에는 최소 폭을 둔다.
+// ─────────────────────────────────────────────────────────────────────────────
+export const EM_MIN_VIEW_PCT = 0.10;   // 처음 보일 범위 최소 폭: 현재가의 10% (±5%)
+
+export function vannaEmBounds(sorted, spot, dte = 1) {
+  const SLOPE_THRESHOLD = 0.15;
+  const minS = sorted[0].strike;
+  const maxS = sorted[sorted.length - 1].strike;
+
+  const valsDown = sorted.map(s => { const v = s.vanna ?? 0; return v < 0 ? -v : 0; });
+  const valsUp   = sorted.map(s => { const v = s.vanna ?? 0; return v > 0 ?  v : 0; });
+
+  // 하방 EM (VIX↑): 왼쪽 끝부터 안쪽으로
+  const threshDown = Math.max(...valsDown, 1e-10) * SLOPE_THRESHOLD;
+  let vannaFlipDown = minS;
+  for (let i = 0; i < sorted.length; i++) {
+    if (valsDown[i] >= threshDown) { vannaFlipDown = sorted[i].strike; break; }
+  }
+  // 상방 EM (VIX↓): 오른쪽 끝부터 안쪽으로
+  const threshUp = Math.max(...valsUp, 1e-10) * SLOPE_THRESHOLD;
+  let vannaFlipUp = maxS;
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    if (valsUp[i] >= threshUp) { vannaFlipUp = sorted[i].strike; break; }
+  }
+
+  // ATM IV 기반 대칭 EM (폴백)
+  const atm = sorted.reduce((best, s) =>
+    Math.abs(s.strike - spot) < Math.abs(best.strike - spot) ? s : best);
+  const atmIV = atm.avg_iv > 0 ? atm.avg_iv : 0.20;
+  const symEM = spot * atmIV * Math.sqrt(Math.max(dte, 1) / 365);
+
+  const emUpper = vannaFlipUp   > spot ? vannaFlipUp   : spot + symEM;
+  const emLower = vannaFlipDown < spot ? vannaFlipDown : spot - symEM;
+
+  const viewRange = Math.max((emUpper - emLower) * 3.2, spot * EM_MIN_VIEW_PCT);
+  return {
+    emLower, emUpper, vannaFlipUp, vannaFlipDown,
+    initMin: spot - viewRange / 2,
+    initMax: spot + viewRange / 2,
+  };
+}
+
+// 넘겨받은 줌을 이어 써도 되는가: 행사가 범위가 같고, 현재가와 행사가 2개 이상이 보일 때
+export function isZoomUsable(zoom, sorted, spot) {
+  if (!zoom || !sorted?.length) return false;
+  if (zoom.dataMin !== sorted[0].strike || zoom.dataMax !== sorted[sorted.length - 1].strike) return false;
+  if (!(zoom.viewMax > zoom.viewMin)) return false;
+  if (spot < zoom.viewMin || spot > zoom.viewMax) return false;
+  return sorted.filter(s => s.strike >= zoom.viewMin && s.strike <= zoom.viewMax).length >= 2;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // renderVannaDistChart
 //
 // 확률 분포 + Vanna Flip Zone + 비대칭 EM 차트
@@ -1604,25 +1663,6 @@ export function renderVannaDistChart(el, strikes, spot, opts = {}) {
   const maxAbsV   = Math.max(...vannaCumDisp, 1e-10);
   const normVanna = vannaCumDisp.map(v => v / maxAbsV);
 
-  // ── 4. EM 경계: 합성 상단(VIX↓)/하단(VIX↑) ─────────────
-  const SLOPE_THRESHOLD = 0.15;
-
-  // 하방 EM (VIX↑): 왼쪽 끝부터 안쪽으로
-  const maxSlopeDown = Math.max(...vannaValsDown, 1e-10);
-  const threshDown   = maxSlopeDown * SLOPE_THRESHOLD;
-  let vannaFlipDown = sorted[0].strike;
-  for (let i = 0; i < sorted.length; i++) {
-    if (vannaValsDown[i] >= threshDown) { vannaFlipDown = sorted[i].strike; break; }
-  }
-
-  // 상방 EM (VIX↓): 오른쪽 끝부터 안쪽으로
-  const maxSlopeUp = Math.max(...vannaValsUp, 1e-10);
-  const threshUp   = maxSlopeUp * SLOPE_THRESHOLD;
-  let vannaFlipUp = sorted[sorted.length - 1].strike;
-  for (let i = sorted.length - 1; i >= 0; i--) {
-    if (vannaValsUp[i] >= threshUp) { vannaFlipUp = sorted[i].strike; break; }
-  }
-
   // ── 5. GEX Flip Zone ────────────────────────────────────
   let cumGex = 0, gexFlip = null, prevGexSign = null;
   for (const s of sorted) {
@@ -1632,15 +1672,8 @@ export function renderVannaDistChart(el, strikes, spot, opts = {}) {
     prevGexSign = sign;
   }
 
-  // ── 6. ATM IV 기반 EM (폴백용) ─────────────────────────
-  const atmStrike = sorted.reduce((best, s) =>
-    Math.abs(s.strike - spot) < Math.abs(best.strike - spot) ? s : best
-  );
-  const atmIV = atmStrike.avg_iv ?? 0.20;
-  const symEM = spot * atmIV * Math.sqrt(dte / 365);
-
-  const emUpper = vannaFlipUp   ?? (spot + symEM);
-  const emLower = vannaFlipDown ?? (spot - symEM);
+  // ── 6. EM 경계(합성 상단 VIX↓ / 하단 VIX↑) + 처음 보일 범위 ──
+  const { emLower, emUpper, initMin, initMax } = vannaEmBounds(sorted, spot, dte);
 
   // ── 7. DEX 누적 + Vanna 누적 계산 ──────────────────────
   // DEX 누적 (부호 그대로)
@@ -1689,10 +1722,9 @@ export function renderVannaDistChart(el, strikes, spot, opts = {}) {
   el.appendChild(canvas);
 
   // ── 9. 줌 상태 초기화 ──────────────────────────────────
-  const viewRange = (emUpper - emLower) * 3.2;
-  const initMin   = spot - viewRange / 2;
-  const initMax   = spot + viewRange / 2;
-  const zoom = zoomState ?? createZoomState({
+  // 이전 줌은 같은 종목·같은 행사가 범위일 때만 이어 쓴다
+  // (다른 종목의 줌을 이어 쓰면 화면 범위에 행사가가 하나도 없어 빈 차트가 된다)
+  const zoom = (isZoomUsable(zoomState, sorted, spot) ? zoomState : null) ?? createZoomState({
     minX: minS, maxX: maxS,
     initMin, initMax,
   });
