@@ -17,6 +17,7 @@ import { initScreener,  refreshScreener }  from './tabs/screener.js';
 import { initChart,     refreshChart }     from './tabs/chart.js';
 import { initRadar,     refreshRadar }     from './tabs/radar.js';
 import { initJudge,     refreshJudge }     from './tabs/judge.js';
+import { initStockJudge, refreshStockJudge } from './tabs/stock-judge.js';
 
 const TAB_HANDLERS = {
   live:      { init: initLive,      refresh: refreshLive      },
@@ -27,10 +28,11 @@ const TAB_HANDLERS = {
   chart:     { init: initChart,     refresh: refreshChart     },
   radar:     { init: initRadar,     refresh: refreshRadar     },
   judge:     { init: initJudge,     refresh: refreshJudge     },
+  stockjudge: { init: initStockJudge, refresh: refreshStockJudge },
 };
 
 const _initialized = {
-  live: false, market: false, lookup: false, structure: false, screener: false, chart: false, radar: false, judge: false,
+  live: false, market: false, lookup: false, structure: false, screener: false, chart: false, radar: false, judge: false, stockjudge: false,
 };
 
 let _activeTab = 'live';
