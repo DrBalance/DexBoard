@@ -45,6 +45,29 @@ let   _vixSeries         = [];
 export function setHeatmapVix(series) {
   if (!Array.isArray(series)) return;
   _vixSeries = [...series].sort((a, b) => new Date(a.ts) - new Date(b.ts));
+  _repaintOnVixFlip();
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// VIX 방향이 바뀌면 그려 둔 히트맵을 다시 칠한다
+//   D·Van·D·Chr 부호가 VIX 5분 기울기로 정해지므로, 조회 탭처럼 한 번 그리고 마는 화면도
+//   VIX 방향이 바뀌는 순간 색이 따라 바뀌어야 한다. 같은 방향이면 다시 그리지 않는다.
+//   다시 그릴 때 스크롤 위치는 renderHeatmap이 기억해 둔 값을 그대로 쓴다.
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const _lastRender = {};   // containerId → { strikes, spotPrice, vixKey }
+
+function _vixKey() {
+  if (_vixSeries.length < 2) return 0;          // VIX 없음: 원래 부호
+  return _calcVixSlope(5) >= 0 ? 1 : -1;        // 1 = VIX 상승(부호 뒤집음), −1 = 하락
+}
+
+function _repaintOnVixFlip() {
+  const key = _vixKey();
+  for (const [id, r] of Object.entries(_lastRender)) {
+    if (r.vixKey === key) continue;
+    if (!document.getElementById(id)) { delete _lastRender[id]; continue; }
+    renderHeatmap(id, r.strikes, r.spotPrice);
+  }
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -266,6 +289,8 @@ export function renderHeatmap(containerId, strikes, spotPrice) {
     el.innerHTML = '<div style="color:var(--text3);font-size:13px;padding:8px">히트맵 데이터 없음</div>';
     return;
   }
+
+  _lastRender[containerId] = { strikes, spotPrice, vixKey: _vixKey() };
 
   // 1. 합산 → D-Greeks
   const aggregated = _aggregateStrikes(strikes);
@@ -497,6 +522,7 @@ export function renderHeatmap(containerId, strikes, spotPrice) {
 // updateHeatmapSpot — spot 강조 + 마커 텍스트 재계산 (DOM 교체 없음)
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 export function updateHeatmapSpot(containerId, spotPrice) {
+  if (_lastRender[containerId]) _lastRender[containerId].spotPrice = spotPrice;
   const rows = _cachedAggregated[containerId];
   if (!rows || !rows.length) return;
 
