@@ -46,7 +46,7 @@
 .jd-term-summary { font-size: 14px; color: var(--text2); margin-bottom: 6px; line-height: 1.6; }
 .jd-term-summary b { color: var(--text1); }
 .jd-svg { width: 100%; height: auto; display: block; }
-.jd-ax { font-size: 12px; fill: var(--text2); }
+.jd-ax { font-size: 10px; fill: var(--text2); }
 .jd-table-wrap { overflow-x: auto; }
 .jd-table td, .jd-table th { white-space: nowrap; font-size: 14px; }
 .jd-why { white-space: normal !important; color: var(--text2) !important; font-size: 13px !important; }
