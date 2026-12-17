@@ -9,7 +9,7 @@
 //   GET /api/lookup/recent
 //     최근 조회한 종목 목록 (빠른 버튼용)
 //   GET /api/lookup/quote/:symbol
-//     현재가만 (Railway GET /quote → Yahoo, 크레딧 없음). 조회 탭이 장중 15초마다 부른다.
+//     현재가만 (Railway GET /quote → Finnhub, 없으면 Yahoo, 크레딧 없음). 조회 탭이 장중 15초마다 부른다.
 //     KV에 쓰지 않는다 (쓰기 한도). Railway가 10초 동안 메모리에 담아 둔다.
 // ============================================
 

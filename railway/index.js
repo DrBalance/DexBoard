@@ -903,7 +903,7 @@ if (req.method === "GET" && req.url.startsWith("/analyze-symbol")) {
 }
 
 // ── GET /quote?symbol=NVDA ───────────────────────────────────────
-// 조회 탭 현재가 (Yahoo → Finnhub, 크레딧 없음, 10초 메모리 캐시)
+// 조회 탭 현재가 (Finnhub → Yahoo, 크레딧 없음, 10초 메모리 캐시)
 if (req.method === "GET" && req.url.startsWith("/quote?")) {
   const auth = req.headers["x-cron-secret"];
   if (CRON_SECRET && auth !== CRON_SECRET) {

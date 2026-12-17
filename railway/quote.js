@@ -1,8 +1,8 @@
 // ============================================
 // quote.js — 조회 탭 현재가 (아무 종목, 추가 비용 없음)
 //
-//   1순위: Yahoo Finance v8 chart의 meta.regularMarketPrice (키 없음, fetchSnapshot과 같은 주소)
-//   2순위: Finnhub /quote (FINNHUB_KEY가 있을 때만, 무료 등급)
+//   1순위: Finnhub /quote (FINNHUB_KEY가 있을 때, 무료 등급 1분 60회, 체결 즉시에 가까움)
+//   2순위: Yahoo Finance v8 chart의 meta.regularMarketPrice (키 없음, 갱신 간격 보장 없음)
 //
 // Marketdata는 시세 1번에 크레딧이 들어서 쓰지 않는다.
 // 같은 종목을 여러 화면이 동시에 불러도 QUOTE_TTL_MS 안에서는 한 번만 받는다.
@@ -91,10 +91,12 @@ export async function getQuote(rawSymbol, deps = {}) {
   const pending = (async () => {
     const errors = [];
     let q = null;
-    try { q = await _fromYahoo(symbol, fetchImpl); }
-    catch (e) { errors.push(e.message); }
-    if (!q && finnhubKey) {
+    if (finnhubKey) {
       try { q = await _fromFinnhub(symbol, finnhubKey, fetchImpl); }
+      catch (e) { errors.push(e.message); }
+    }
+    if (!q) {
+      try { q = await _fromYahoo(symbol, fetchImpl); }
       catch (e) { errors.push(e.message); }
     }
     if (!q) return { ok: false, status: 502, reason: 'quote_failed', error: errors.join(' / ') || '가격 없음' };

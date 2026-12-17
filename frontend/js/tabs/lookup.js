@@ -4,7 +4,7 @@
  * 화면과 계산은 market.js의 createMarketView를 그대로 쓰고(id 접두어 lk-),
  * 데이터만 /api/lookup/dex/:symbol (Railway 계산 + Worker KV 10분 캐시)에서 받는다.
  * 옵션 데이터 자동 갱신은 하지 않는다 — 공급자 호출(크레딧)이 늘지 않게 '새로 받기' 버튼으로만.
- * 현재가만 /api/lookup/quote/:symbol (Railway → Yahoo, 크레딧 없음)에서 장중 15초마다 새로 받아
+ * 현재가만 /api/lookup/quote/:symbol (Railway → Finnhub, 없으면 Yahoo, 크레딧 없음)에서 장중 15초마다 새로 받아
  * 히트맵·Key Level의 현재가 선을 옮긴다. 탭이 안 보이거나 장이 닫혀 있으면 받지 않는다.
  */
 

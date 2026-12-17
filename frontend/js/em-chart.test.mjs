@@ -71,6 +71,12 @@ const other = chain(250, () => 1200, () => 600);
 assert('다른 종목(행사가 범위가 다름)이면 새로 잡음', !isZoomUsable(zSame, other, 250));
 assert('뒤집힌 범위는 쓰지 않음', !isZoomUsable({ ...zSame, viewMin: 110, viewMax: 90 }, indexLike, 100));
 assert('현재가가 범위 밖이면 쓰지 않음', !isZoomUsable({ ...zSame, viewMin: 120, viewMax: 130 }, indexLike, 100));
+assert('같은 종목 다시 그리기면 현재가가 범위 밖이어도 이어 씀',
+  isZoomUsable({ ...zSame, viewMin: 120, viewMax: 130 }, indexLike, 100, { sameSymbol: true }));
+assert('같은 종목 다시 그리기면 크게 확대해 행사가가 1개만 보여도 이어 씀',
+  isZoomUsable({ ...zSame, viewMin: 100.1, viewMax: 100.3 }, indexLike, 100.2, { sameSymbol: true }));
+assert('같은 종목이어도 행사가 범위가 다르면 새로 잡음',
+  !isZoomUsable(zSame, other, 250, { sameSymbol: true }));
 
 console.log('renderVannaDistChart');
 const el = fakeEl();
@@ -82,6 +88,15 @@ assert('이전 종목 줌을 넘겨도 새 종목 행사가가 보임', b && inV
   b ? `${b._zoomRef.viewMin}~${b._zoomRef.viewMax}` : 'null');
 const c = renderVannaDistChart(el, callHeavy, 100.4, { mode: 'combined', dte: 1, zoomState: a._zoomRef });
 assert('같은 종목 다시 그리면 줌을 이어 씀', c._zoomRef === a._zoomRef);
+// 사용자가 현재가에서 먼 곳을 확대해 둔 뒤 현재가만 바뀌어 다시 그릴 때
+const far = callHeavy.filter(s => s.strike > 112).map(s => s.strike);
+a._zoomRef.setRange(far[0], far[0] + (a._zoomRef.dataMax - a._zoomRef.dataMin) * 0.2);
+const keepMin = a._zoomRef.viewMin, keepMax = a._zoomRef.viewMax;
+const d = renderVannaDistChart(el, callHeavy, 100.7, { mode: 'combined', dte: 1, zoomState: a._zoomRef, sameSymbol: true });
+assert('현재가 밖을 확대해 둔 줌도 현재가 갱신 때 그대로', d._zoomRef === a._zoomRef
+  && d._zoomRef.viewMin === keepMin && d._zoomRef.viewMax === keepMax, `${d._zoomRef.viewMin}~${d._zoomRef.viewMax}`);
+const e = renderVannaDistChart(el, callHeavy, 100.7, { mode: 'combined', dte: 1, zoomState: a._zoomRef });
+assert('종목을 바꿔 부를 때(sameSymbol 아님)는 화면 밖 줌을 새로 잡음 (18번 동작)', e._zoomRef !== a._zoomRef);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
