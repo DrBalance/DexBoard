@@ -226,16 +226,16 @@ console.log('\n[SPY 상수 만기 IV]');
   const days = n => Array.from({ length: n }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')}`);
   // 스크리너 이력만 있을 때: 30일 방향은 스크리너, 기간구조는 dex 지금 값
   const scrHist = days(6).map((date, i) => ({ date, iv30: 0.15 + i * 0.002 }));   // 0.150 → 0.160
-  const a = marketIvInfo({ termNow: { date: '2026-12-15', iv30: 0.17, iv90: 0.16 }, termHist: [], scrNow30: 0.165, scrHist, today: '2026-12-15' });
+  const a = marketIvInfo({ termNow: { date: '2026-12-15', iv30: 0.17, iv90: 0.16 }, termHist: [], scrNow30: 0.165, scrHist, today: '2026-12-15', since: null });
   assert('dex 이력 없으면 30일 방향은 스크리너', a.src30 === 'screener' && a.now === 0.165);
   assert('5일 변화 = 지금 ÷ 5개 전 − 1', near(a.chg5d, 0.165 / 0.152 - 1, 1e-12), a.chg5d?.toFixed(4));
   assert('기간구조 30/90 > 1 → 역전', a.inverted === true && near(a.ratio, 0.17 / 0.16, 1e-12));
-  const b = marketIvInfo({ scrNow30: 0.16, scrHist, today: '2026-12-15' });
+  const b = marketIvInfo({ scrNow30: 0.16, scrHist, today: '2026-12-15', since: null });
   assert('오늘 수집 전이면 마지막 이력(=지금 값)은 뺌', b.histDays === 5, `histDays=${b.histDays}`);
 
   // 90일 이력 20일: 고점 근처까지 올랐다가 6% 넘게 내려옴 → 꺾임
   const termHist = days(20).map((date, i) => ({ date, iv30: 0.16, iv90: i < 16 ? 0.15 + i * 0.002 : 0.18 }));
-  const c = marketIvInfo({ termNow: { date: '2026-12-15', iv30: 0.15, iv90: 0.168 }, termHist, today: '2026-12-15' });
+  const c = marketIvInfo({ termNow: { date: '2026-12-15', iv30: 0.15, iv90: 0.168 }, termHist, today: '2026-12-15', since: null });
   assert('dex 이력 5일 이상이면 30일 방향도 dex', c.src30 === 'dex');
   assert('90일 IV가 최근 범위 고점에서 꺾임', c.highTurn === true && c.highTurnBy === '90일', `pos=${c.rangePos}`);
 
@@ -251,6 +251,16 @@ console.log('\n[SPY 상수 만기 IV]');
   const g = vannaGates({ vannaFlow: 1, gammaFlow: 40, vanna1: 5, skewRel: 0 },
     { today: '2026-12-08', calendar: { opex: '2026-12-18', window: 'B' }, iv: { ...calmIv, chg5d: 0.01, ratio: 1.05, inverted: true } });
   assert('기간구조 역전이면 관문1 통과', g.list[0].pass === true && /역전/.test(g.list[0].why), g.list[0].why);
+}
+
+
+console.log('\n[IV 이력 시작일]');
+{
+  const old = ['2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-15'].map(date => ({ date, iv30: 0.15 }));
+  const a = marketIvInfo({ scrNow30: 0.203, scrHist: [...old, { date: '2026-12-16', iv30: 0.203 }], today: '2026-12-16' });
+  assert('공급자 교체 전 이력은 비교에서 뺌 → 5일 변화 없음', a.chg5d === null && a.histDays === 0, `chg5d=${a.chg5d}`);
+  const b = marketIvInfo({ scrNow30: 0.203, scrHist: old, today: '2026-12-16', since: null });
+  assert('시작일을 끄면 예전처럼 비교', near(b.chg5d, 0.203 / 0.15 - 1, 1e-12));
 }
 
 console.log(`\n결과: ${passed} 통과, ${failed} 실패`);

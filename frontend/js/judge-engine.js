@@ -32,7 +32,8 @@ export const JUDGE_THRESHOLDS = {
   vixCalmChg:     0.03,   // 압축 조건: IV 5일 변화 ≤ +3% (하락 또는 횡보)
   revertDrop:     0.15,   // 되돌림: IV가 5일 고점보다 15% 넘게 내려옴
   revertSpike:    0.20,   // 되돌림: 그 5일 고점이 5일 저점보다 20% 넘게 높았음 (급등이 있었음)
-  cmMinDte:       7,      // 상수 만기 IV 보간에 쓰는 최소 만기 (그보다 짧은 만기는 IV가 튐)
+  cmMinDte:       7,
+  ivHistSince:    '2026-12-16', // 옵션체인 공급자를 CBOE → Marketdata.app으로 바꾼 날. 그 전 IV는 계산 방식이 달라 비교에서 뺌      // 상수 만기 IV 보간에 쓰는 최소 만기 (그보다 짧은 만기는 IV가 튐)
   termInvert:     1.0,    // 기간구조 30일 IV ÷ 90일 IV > 1 = 역전 (VIX 기간구조 역전의 대용)
   ivRangeMinDays: 15,     // 관문1 '최근 범위 고점' 판정에 필요한 최소 이력 일수
   gateIvHighPos:  0.70,   // 관문1: 최근 5일 IV 고점이 이력 범위의 상위 30% 안
@@ -326,10 +327,11 @@ export function constantMaturityIv(points, targetDays, minDte = JUDGE_THRESHOLDS
 //   scrNow30: 스크리너 체인(60일까지)에서 만든 지금 30일 IV
 //   scrHist:  [{ date, iv30 }] 스크리너 이력 (dex 이력이 쌓이기 전 30일 방향용)
 // 반환 필드는 vixInfo와 같은 이름(now, chg5d, max5, min5)을 써서 판단 로직이 그대로 읽는다.
-export function marketIvInfo({ termNow = null, termHist = [], scrNow30 = null, scrHist = [], today = null } = {}) {
+export function marketIvInfo({ termNow = null, termHist = [], scrNow30 = null, scrHist = [], today = null,
+  since = JUDGE_THRESHOLDS.ivHistSince } = {}) {
   const T = JUDGE_THRESHOLDS;
   const series = (arr, k, now, nowDate) => {
-    const out = (arr ?? []).filter(x => x?.[k] > 0 && x.date && (!nowDate || x.date < nowDate))
+    const out = (arr ?? []).filter(x => x?.[k] > 0 && x.date && (!since || x.date >= since) && (!nowDate || x.date < nowDate))
       .sort((a, b) => (a.date < b.date ? -1 : 1));
     // 오늘 수집 전이면 마지막 이력이 지금 값과 같다 → 겹치지 않게 뺀다
     while (out.length && now != null && Math.abs(out[out.length - 1][k] - now) < 1e-9) out.pop();
