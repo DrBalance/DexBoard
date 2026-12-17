@@ -15,7 +15,7 @@
 
 import { bindToggle } from '../tabs.js';
 import { CF_API } from '../config.js';
-import { renderHeatmap } from '../heatmap.js';
+import { renderHeatmap, updateHeatmapSpot } from '../heatmap.js';
 import { calculateTermStructure, renderTermStructure, renderDexTermStructure, classifyExpiry, renderVannaDistChart } from '../options-charts.js';
 
 const WORKER_URL = CF_API;
@@ -57,6 +57,7 @@ export function createMarketView(cfg) {
   let _pollTimer        = null;
   let _selectedExpiry   = null;   // 만기별 히트맵에서 선택된 만기
   let _loadToken        = 0;
+  let _keepScroll       = false;  // 현재가만 바뀔 때 히트맵 스크롤 위치 유지
 
   function init() {
     if (cfg.symbolToggleId) {
@@ -88,6 +89,19 @@ export function createMarketView(cfg) {
       _selectedExpiry = null;
     }
     return _load(opts);
+  }
+
+  // 현재가만 새 값으로 (옵션 데이터는 그대로). 바뀌었으면 true
+  function setSpot(price) {
+    const p = Number(price);
+    if (!_rawData || !(p > 0)) return false;
+    if (Math.abs(p - _spot) < 0.005) return false;
+    _spot = p;
+    _el('mk-spy').textContent = `$${p.toFixed(2)}`;
+    _keepScroll = true;
+    try { _apply(); } finally { _keepScroll = false; }
+    updateHeatmapSpot(_id('mk-expiry-heatmap'), p);
+    return true;
   }
 
   // ── 데이터 로딩 ───────────────────────────────────────────
@@ -555,6 +569,9 @@ export function createMarketView(cfg) {
 
     scrollDiv.appendChild(dataCanvas);
 
+    // 현재가만 바뀐 다시 그리기면 사용자가 옮겨 둔 스크롤을 그대로 둔다
+    const prevScroll = _keepScroll ? container.lastElementChild?.scrollLeft : null;
+
     container.innerHTML = '';
     container.style.cssText = `
       display:flex;flex-direction:row;align-items:stretch;
@@ -575,7 +592,9 @@ export function createMarketView(cfg) {
     container.parentElement?.insertBefore(legDiv, container.nextSibling);
 
     // spot 중앙 스크롤 + 드래그 스크롤
-    if (spotCol >= 0) {
+    if (prevScroll != null) {
+      scrollDiv.scrollLeft = prevScroll;
+    } else if (spotCol >= 0) {
       const scrollTarget = spotCol * CELL_W - scrollDiv.clientWidth / 2 + CELL_W / 2;
       scrollDiv.scrollLeft = Math.max(0, scrollTarget);
     }
@@ -992,7 +1011,7 @@ export function createMarketView(cfg) {
     cfg.onError?.(msg);
   }
 
-  return { init, refresh, load, getSymbol: () => _symbol };
+  return { init, refresh, load, setSpot, getSymbol: () => _symbol, getSpot: () => _spot };
 }
 
 // ── Market 탭 (SPY · QQQ · IWM) ──────────────────────────

@@ -3,7 +3,9 @@
  *
  * 화면과 계산은 market.js의 createMarketView를 그대로 쓰고(id 접두어 lk-),
  * 데이터만 /api/lookup/dex/:symbol (Railway 계산 + Worker KV 10분 캐시)에서 받는다.
- * 자동 갱신은 하지 않는다 — 공급자 호출(크레딧)이 늘지 않게 '새로 받기' 버튼으로만.
+ * 옵션 데이터 자동 갱신은 하지 않는다 — 공급자 호출(크레딧)이 늘지 않게 '새로 받기' 버튼으로만.
+ * 현재가만 /api/lookup/quote/:symbol (Railway → Yahoo, 크레딧 없음)에서 장중 15초마다 새로 받아
+ * 히트맵·Key Level의 현재가 선을 옮긴다. 탭이 안 보이거나 장이 닫혀 있으면 받지 않는다.
  */
 
 import { CF_API } from '../config.js';
@@ -12,8 +14,12 @@ import { createMarketView } from './market.js';
 const SYMBOL_RE = /^[A-Z][A-Z0-9]{0,5}([.\-][A-Z])?$/;
 const LAST_KEY  = 'dexboard:lookup:last';
 
+export const QUOTE_POLL_MS = 15_000;
+
 let _view = null;
 let _busy = false;
+let _quoteTimer = null;
+let _quoteBusy  = false;
 
 export function normalizeSymbol(raw) {
   const s = String(raw ?? '').trim().toUpperCase();
@@ -53,6 +59,27 @@ export function describeFreshness(body) {
     parts.push('방금 계산');
   }
   if (body.stale) parts.push('새로 받기 실패 → 이전 결과');
+  return parts.join(' · ');
+}
+
+// 현재가를 받아 올 때인지 (장 상태를 모르면 받는다 — 비용이 없어서)
+export function shouldPollQuote({ symbol, hidden, tabActive, marketState }) {
+  if (!symbol || hidden || !tabActive) return false;
+  return marketState == null || marketState === 'REGULAR';
+}
+
+// "+1.23% · 오전 10:31 ET" 같은 현재가 아래 줄
+export function describeQuote(q) {
+  const parts = [];
+  if (q?.change_pct != null && isFinite(q.change_pct)) {
+    parts.push(`${q.change_pct > 0 ? '+' : ''}${q.change_pct.toFixed(2)}%`);
+  }
+  const t = q?.market_time ? new Date(q.market_time) : null;
+  if (t && !isNaN(t)) {
+    parts.push(t.toLocaleTimeString('ko-KR', {
+      timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    }) + ' ET');
+  }
   return parts.join(' · ');
 }
 
@@ -114,6 +141,13 @@ export function initLookup() {
 
   _loadRecent();
 
+  // 현재가 자동 갱신 (옵션 데이터는 그대로, 크레딧 없음)
+  if (!_quoteTimer) _quoteTimer = setInterval(() => _pollQuote(), QUOTE_POLL_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) _pollQuote(); });
+  window.addEventListener('marketStateChanged', ({ detail }) => {
+    if (detail?.marketState === 'REGULAR') _pollQuote();
+  });
+
   // 마지막으로 본 종목을 다시 열기 (캐시가 있으면 크레딧 없이 바로 뜸)
   let last = null;
   try { last = localStorage.getItem(LAST_KEY); } catch (_) {}
@@ -128,7 +162,35 @@ export function initLookup() {
 }
 
 export function refreshLookup() {
-  // 탭 재방문 때는 다시 부르지 않음 (크레딧 절약). 필요하면 '새로 받기'.
+  // 탭 재방문 때 옵션 데이터는 다시 부르지 않음 (크레딧 절약). 필요하면 '새로 받기'.
+  // 현재가만 바로 새로 받는다 (크레딧 없음).
+  _pollQuote();
+}
+
+async function _pollQuote({ force = false } = {}) {
+  const sym = _view?.getSymbol();
+  if (!sym || _quoteBusy || _el('lk-body')?.style.display === 'none') return;
+  if (!force && !shouldPollQuote({
+    symbol:      sym,
+    hidden:      document.hidden,
+    tabActive:   _el('tab-lookup')?.classList.contains('active') ?? true,
+    marketState: window._marketState,
+  })) return;
+
+  _quoteBusy = true;
+  try {
+    const res = await fetch(`${CF_API}/api/lookup/quote/${encodeURIComponent(sym)}`,
+      { signal: AbortSignal.timeout(15_000) });
+    const q = res.ok ? await res.json().catch(() => null) : null;
+    if (!q?.ok || !(q.price > 0) || q.symbol !== _view.getSymbol()) return;
+    _view.setSpot(q.price);
+    const sub = _el('lk-spy-sub');
+    if (sub) sub.textContent = describeQuote(q) || 'current price';
+  } catch (_) {
+    /* 현재가는 다음 차례에 다시 시도 — 화면은 마지막 값 그대로 */
+  } finally {
+    _quoteBusy = false;
+  }
 }
 
 let _afterLoad = () => {};
@@ -154,6 +216,9 @@ async function _lookup(raw, opts = {}) {
     _el('lk-refresh-btn').disabled = false;
     _setStatus('');
     _afterLoad(sym);
+    const sub = _el('lk-spy-sub');
+    if (sub) sub.textContent = '조회 시점 가격';
+    _pollQuote({ force: true });
     try { localStorage.setItem(LAST_KEY, sym); } catch (_) {}
     _loadRecent();
   } else if (result !== false) {

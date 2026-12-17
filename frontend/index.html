@@ -406,6 +406,7 @@
         <div id="lk-status" style="padding:0 14px 10px;font-size:12px;color:var(--text3)">
           티커를 입력하면 SPY Market 탭과 같은 옵션 분석(DEX·GEX·Vanna·Charm)을 보여 드립니다.
           만기 120일·현재가 ±30% 행사가까지 계산하고, 같은 종목은 10분 동안 저장된 결과를 씁니다.
+          현재가는 장중 15초마다 새로 받아 히트맵의 현재가 선을 옮깁니다.
         </div>
       </div>
 
@@ -416,7 +417,7 @@
         <div class="metric">
           <div class="metric-label" id="lk-sym-label">종목</div>
           <div class="metric-value" id="lk-spy">—</div>
-          <div class="metric-sub">current price</div>
+          <div class="metric-sub" id="lk-spy-sub">current price</div>
         </div>
         <div class="metric">
           <div class="metric-label">ATM IV</div>

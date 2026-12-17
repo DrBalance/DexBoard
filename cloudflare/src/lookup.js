@@ -8,6 +8,9 @@
 //     FRESH_MS 안에서는 공급자를 다시 부르지 않는다.
 //   GET /api/lookup/recent
 //     최근 조회한 종목 목록 (빠른 버튼용)
+//   GET /api/lookup/quote/:symbol
+//     현재가만 (Railway GET /quote → Yahoo, 크레딧 없음). 조회 탭이 장중 15초마다 부른다.
+//     KV에 쓰지 않는다 (쓰기 한도). Railway가 10초 동안 메모리에 담아 둔다.
 // ============================================
 
 export const LOOKUP_FRESH_MS       = 10 * 60_000; // 이 안이면 캐시를 그대로 준다
@@ -20,9 +23,10 @@ export const LOOKUP_SYMBOL_RE = /^[A-Z][A-Z0-9]{0,5}([.\-][A-Z])?$/;
 
 const ROUTE_DEX    = /^\/api\/lookup\/dex\/([^/]{1,12})$/;
 const ROUTE_RECENT = '/api/lookup/recent';
+const ROUTE_QUOTE  = /^\/api\/lookup\/quote\/([^/]{1,12})$/;
 
 export function isLookupPath(path) {
-  return path === ROUTE_RECENT || ROUTE_DEX.test(path);
+  return path === ROUTE_RECENT || ROUTE_DEX.test(path) || ROUTE_QUOTE.test(path);
 }
 
 /**
@@ -45,6 +49,13 @@ export async function handleLookup(request, env, corsHeaders = {}, deps = {}) {
   if (path === ROUTE_RECENT) {
     const list = (await env.DEX_KV.get('lookup:recent', { type: 'json' })) ?? [];
     return reply({ symbols: Array.isArray(list) ? list : [] });
+  }
+
+  const qm = path.match(ROUTE_QUOTE);
+  if (qm) {
+    let sym = '';
+    try { sym = decodeURIComponent(qm[1]).trim().toUpperCase(); } catch (_) {}
+    return _quote(sym, env, fetchImpl, reply);
   }
 
   const m = path.match(ROUTE_DEX);
@@ -97,6 +108,27 @@ export async function handleLookup(request, env, corsHeaders = {}, deps = {}) {
   };
   if (cached) return serveCached({ stale: true, refresh_error: failure });
   return reply(failure, res.status >= 400 ? res.status : 502);
+}
+
+async function _quote(symbol, env, fetchImpl, reply) {
+  if (!LOOKUP_SYMBOL_RE.test(symbol)) {
+    return reply({ ok: false, reason: 'bad_symbol', error: '티커 형식이 올바르지 않습니다' }, 400);
+  }
+  try {
+    const res = await fetchImpl(`${env.RAILWAY_URL}/quote?symbol=${encodeURIComponent(symbol)}`, {
+      headers: { 'x-cron-secret': env.CRON_SECRET || '' },
+      signal: AbortSignal.timeout(12_000),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.status === 200 && data?.ok && data.price > 0) return reply(data);
+    return reply({
+      ok: false, symbol,
+      reason: data?.reason ?? 'railway_error',
+      error:  data?.error ?? `계산 서버 응답 ${res.status}`,
+    }, res.status >= 400 ? res.status : 502);
+  } catch (e) {
+    return reply({ ok: false, symbol, reason: 'railway_error', error: `계산 서버 연결 실패: ${e.message}` }, 502);
+  }
 }
 
 async function _pushRecent(env, symbol, now) {
