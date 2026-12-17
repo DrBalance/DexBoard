@@ -399,11 +399,16 @@
           <datalist id="lk-suggest"></datalist>
           <button class="btn" id="lk-go-btn" style="padding:5px 16px;font-size:12px">조회</button>
           <button class="toggle-btn" id="lk-refresh-btn" disabled title="1분 지난 결과만 새로 받습니다">새로 받기</button>
+          <span class="toggle-group" id="lk-mode" style="display:inline-flex;gap:4px">
+            <button class="toggle-btn active" data-mode="chart">옵션 차트</button>
+            <button class="toggle-btn" data-mode="judge" title="판단 탭과 같은 국면·플립·IV−실현·감마 텀스트럭처">판단</button>
+          </span>
           <span class="ts" id="lookup-ts">—</span>
         </div>
         <div id="lk-recent" style="padding:0 14px 8px;display:flex;flex-wrap:wrap;gap:6px"></div>
         <div id="lk-status" style="padding:0 14px 10px;font-size:12px;color:var(--text3)">
           티커를 입력하면 SPY Market 탭과 같은 옵션 분석(DEX·GEX·Vanna·Charm)을 보여 드립니다.
+          '판단'을 누르면 판단 탭과 같은 국면·플립 거리·IV−실현·감마 텀스트럭처를 그 종목 기준으로 봅니다.
           만기 120일·현재가 ±30% 행사가까지 계산하고, 같은 종목은 10분 동안 저장된 결과를 씁니다.
         </div>
       </div>
@@ -560,6 +565,9 @@
       </div>
 
       </div><!-- /lk-body -->
+
+      <!-- 판단 보기 (judge.js renderStockJudge) -->
+      <div id="lk-judge" style="display:none"></div>
 
     </div><!-- /tab-lookup -->
 

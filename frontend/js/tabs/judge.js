@@ -7,6 +7,8 @@
 //   4. 추천 전략과 종목 스캔 (지수 국면이 전략을 정하고, 종목은 레벨만)
 //   5. 종목을 누르면 같은 화면을 그 종목 기준으로
 // 계산은 judge-engine.js. Radar 탭은 그대로 둔다.
+// 조회 탭도 이 화면을 쓴다: loadMarketContext()로 시장 기준(SPY IV·지수 국면)을 받고
+// renderStockJudge()로 아무 종목의 판단 화면을 그린다.
 // ============================================
 import { CF_API } from '../config.js';
 import {
@@ -26,6 +28,9 @@ let _loading = false;
 let _closesOk = false;
 let _combo = null;       // SPX+SPY 합친 지수 정보 { ratio, spxDate, spxSpot, spxOiShare } | null
 let _spxNote = null;     // SPX를 못 합친 이유 (표시용)
+let _market = null;      // 조회 탭용 시장 요약 { at, ctxBase, idx, combo, spxNote, closesOk, date }
+let _marketPromise = null;
+const MARKET_TTL_MS = 10 * 60 * 1000;
 const SPX_MAX_GAP_DAYS = 3;   // SPY 데이터와 SPX 데이터 날짜 차이 허용 (달력일)
 
 const REGIME_CLASS = { compress: 'jd-compress', release: 'jd-release', expand: 'jd-expand', revert: 'jd-revert' };
@@ -56,41 +61,12 @@ async function _load() {
     _closesOk = !!closesRes?.ok;
     _closes = _closesOk ? ((await closesRes.json())?.closes ?? {}) : {};
 
-    const vixRaw = _data?.vix;
-    const vixNow = (vixRaw != null && typeof vixRaw === 'object') ? vixRaw.price : vixRaw;
-    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
-
-    // IV 방향 기준: SPY 30일·90일 IV (두 만기 사이 총분산 보간). VIX는 참고로만 표시
-    const ivData = ivRes?.ok ? await ivRes.json().catch(() => null) : null;
-    const spy = (_data.tickers ?? []).find(t => t.symbol === 'SPY');
-    const ivTerm = marketIvInfo({
-      termNow:  ivData?.term_now ?? null,
-      termHist: ivData?.term_hist ?? [],
-      scrNow30: spy ? constantMaturityIv(spy.expiries, 30) : null,
-      scrHist:  (ivData?.screener ?? []).map(d => ({ date: d.date, iv30: constantMaturityIv(d.expiries, 30) })),
-      today,
-    });
-    _ctxBase = makeContext({ nowMs: Date.now(), today, vixNow: +vixNow || null, vixHist: _data?.vix_hist ?? [], ivTerm });
-
-    // 지수: SPX 옵션을 SPY 단위로 바꿔 SPY 체인과 합친 종목(SPX+SPY)을 만든다
-    _combo = null; _spxNote = null;
+    const ivData  = ivRes?.ok  ? await ivRes.json().catch(() => null)  : null;
     const spxData = spxRes?.ok ? await spxRes.json().catch(() => null) : null;
-    if (spy && spxData?.available) {
-      const gap = _dayGap(spxData.date, _data?.date);
-      if (gap != null && gap > SPX_MAX_GAP_DAYS) {
-        _spxNote = `SPX 데이터가 ${spxData.date} 것으로 오래돼 SPY만으로 지수를 봤습니다.`;
-      } else {
-        const c = combineIndexChains(spy, spxData);
-        if (c) {
-          _data.tickers = [...(_data.tickers ?? []).filter(t => t.symbol !== COMBO_SYMBOL), c];
-          _combo = c.combo;
-        } else {
-          _spxNote = 'SPX 데이터가 이상해 SPY만으로 지수를 봤습니다.';
-        }
-      }
-    } else if (spy) {
-      _spxNote = 'SPX 체인이 아직 저장되지 않아 SPY만으로 지수를 봤습니다.';
-    }
+    const mk = _buildMarket(_data, ivData, spxData);
+    _ctxBase = mk.ctxBase; _combo = mk.combo; _spxNote = mk.spxNote;
+    _data.tickers = mk.tickers;
+    _market = null;   // 조회 탭이 쓰는 요약도 새 데이터로
 
     _metrics = {};
     _detail = {};
@@ -114,6 +90,46 @@ async function _load() {
   } finally {
     _loading = false;
   }
+}
+
+// 시장 기준 (IV 방향·VIX·만기 달력)과 SPX+SPY 합친 지수를 만든다. 판단 탭과 조회 탭이 같이 쓴다.
+//   data: /api/v2/chains 응답, ivData: /api/v2/iv-term, spxData: /api/v2/spx-chain
+function _buildMarket(data, ivData, spxData) {
+  const vixRaw = data?.vix;
+  const vixNow = (vixRaw != null && typeof vixRaw === 'object') ? vixRaw.price : vixRaw;
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+
+  // IV 방향 기준: SPY 30일·90일 IV (두 만기 사이 총분산 보간). VIX는 참고로만 표시
+  let tickers = data?.tickers ?? [];
+  const spy = tickers.find(t => t.symbol === 'SPY');
+  const ivTerm = marketIvInfo({
+    termNow:  ivData?.term_now ?? null,
+    termHist: ivData?.term_hist ?? [],
+    scrNow30: spy ? constantMaturityIv(spy.expiries, 30) : null,
+    scrHist:  (ivData?.screener ?? []).map(d => ({ date: d.date, iv30: constantMaturityIv(d.expiries, 30) })),
+    today,
+  });
+  const ctxBase = makeContext({ nowMs: Date.now(), today, vixNow: +vixNow || null, vixHist: data?.vix_hist ?? [], ivTerm });
+
+  // 지수: SPX 옵션을 SPY 단위로 바꿔 SPY 체인과 합친 종목(SPX+SPY)을 만든다
+  let combo = null, spxNote = null;
+  if (spy && spxData?.available) {
+    const gap = _dayGap(spxData.date, data?.date);
+    if (gap != null && gap > SPX_MAX_GAP_DAYS) {
+      spxNote = `SPX 데이터가 ${spxData.date} 것으로 오래돼 SPY만으로 지수를 봤습니다.`;
+    } else {
+      const c = combineIndexChains(spy, spxData);
+      if (c) {
+        tickers = [...tickers.filter(t => t.symbol !== COMBO_SYMBOL), c];
+        combo = c.combo;
+      } else {
+        spxNote = 'SPX 데이터가 이상해 SPY만으로 지수를 봤습니다.';
+      }
+    }
+  } else if (spy) {
+    spxNote = 'SPX 체인이 아직 저장되지 않아 SPY만으로 지수를 봤습니다.';
+  }
+  return { ctxBase, combo, spxNote, tickers };
 }
 
 const INDEX_SYMS = [COMBO_SYMBOL, 'SPY', 'QQQ', 'IWM', 'DIA'];
@@ -145,22 +161,14 @@ function _render() {
   if (!panel) return;
   const idx = _indexSym ? _detailOf(_indexSym) : null;
   const subj = _subject ? _detailOf(_subject) : idx;
-  const v = _ctxBase?.vix ?? {};
-  const iv = _ctxBase?.ivTerm ?? null;
   const ivDir = _ctxBase?.iv ?? null;   // null이면 IV 방향을 VIX로 대신함
-  const cal = _ctxBase?.calendar;
 
   panel.innerHTML = `
   <div class="jd-wrap">
     <div class="jd-header">
       <span class="jd-title">판단</span>
       <span class="jd-meta">
-        데이터 ${_esc(_data?.date ?? '—')}
-        ${iv ? ` · SPY IV 30일 <b>${(iv.iv30 * 100).toFixed(1)}%</b>${iv.chg5d != null ? ` <span class="${iv.chg5d > 0 ? 'jd-neg' : 'jd-pos'}">${iv.chg5d > 0 ? '▲' : '▼'}${Math.abs(iv.chg5d * 100).toFixed(1)}% (5일)</span>` : ''}` : ''}
-        ${iv?.iv90 != null ? ` · 90일 <b>${(iv.iv90 * 100).toFixed(1)}%</b>` : ''}
-        ${iv?.ratio != null ? ` · 30/90 <b class="${iv.inverted ? 'jd-neg' : ''}">${iv.ratio.toFixed(2)}</b>${iv.inverted ? ' 역전' : ''}` : ''}
-        ${v.now != null ? ` · <span class="jd-muted">VIX ${v.now.toFixed(2)}${v.chg5d != null ? ` ${v.chg5d > 0 ? '▲' : '▼'}${Math.abs(v.chg5d * 100).toFixed(1)}%` : ''} (참고)</span>` : ''}
-        ${cal ? ` · 월간 만기 <b>${cal.opex}</b> · ${cal.window === 'B' ? '지지창' : '약세창'}` : ''}
+        데이터 ${_esc(_data?.date ?? '—')}${_marketMeta(_ctxBase)}
       </span>
       ${_indexSyms.length > 1 ? `<span class="jd-index-pick">${_indexSyms.map(s =>
         `<button class="jd-chip${s === _indexSym ? ' active' : ''}" data-index="${_esc(s)}">${_esc(s)}</button>`).join('')}</span>` : ''}
@@ -193,8 +201,19 @@ function _render() {
   }));
 }
 
-function _renderSubject(m, idx) {
-  const isIndex = !_subject;
+// 시장 기준 한 줄: SPY IV 30·90일, VIX(참고), 월간 만기
+function _marketMeta(ctxBase) {
+  const v = ctxBase?.vix ?? {};
+  const iv = ctxBase?.ivTerm ?? null;
+  const cal = ctxBase?.calendar;
+  return `${iv ? ` · SPY IV 30일 <b>${(iv.iv30 * 100).toFixed(1)}%</b>${iv.chg5d != null ? ` <span class="${iv.chg5d > 0 ? 'jd-neg' : 'jd-pos'}">${iv.chg5d > 0 ? '▲' : '▼'}${Math.abs(iv.chg5d * 100).toFixed(1)}% (5일)</span>` : ''}` : ''}
+        ${iv?.iv90 != null ? ` · 90일 <b>${(iv.iv90 * 100).toFixed(1)}%</b>` : ''}
+        ${iv?.ratio != null ? ` · 30/90 <b class="${iv.inverted ? 'jd-neg' : ''}">${iv.ratio.toFixed(2)}</b>${iv.inverted ? ' 역전' : ''}` : ''}
+        ${v.now != null ? ` · <span class="jd-muted">VIX ${v.now.toFixed(2)}${v.chg5d != null ? ` ${v.chg5d > 0 ? '▲' : '▼'}${Math.abs(v.chg5d * 100).toFixed(1)}%` : ''} (참고)</span>` : ''}
+        ${cal ? ` · 월간 만기 <b>${cal.opex}</b> · ${cal.window === 'B' ? '지지창' : '약세창'}` : ''}`;
+}
+
+function _renderSubject(m, idx, isIndex = !_subject) {
   return `
   <section class="jd-card">
     <div class="jd-card-title">1. 국면 — ${_esc(m.symbol)}${isIndex ? ' (지수)' : ''}</div>
@@ -237,6 +256,7 @@ function _renderRegime(m) {
     ${_kv('GEX (1% 움직임당)', _m(m.gex), m.gex >= 0 ? 'jd-pos' : 'jd-neg')}
     ${_kv('감마 크기', `${m.gexSize} (순비율 ${(m.gexNorm * 100).toFixed(0)}%)`)}
     ${_kv('IV 30일 (만기 보간)', m.atmIv != null ? `${(m.atmIv * 100).toFixed(1)}%` : '—')}
+    ${m.iv90 != null ? _kv('IV 90일 / 30÷90', `${(m.iv90 * 100).toFixed(1)}% / ${m.ivRatio != null ? m.ivRatio.toFixed(2) : '—'}${m.ivRatio > JUDGE_THRESHOLDS.termInvert ? ' 역전' : ''}`, m.ivRatio > JUDGE_THRESHOLDS.termInvert ? 'jd-neg' : '') : ''}
     ${_kv('실현변동성 21일', m.rv != null ? `${(m.rv * 100).toFixed(1)}%` : '—')}
     ${_kv('IV − 실현', m.ivMinusRv != null ? `${m.ivMinusRv >= 0 ? '+' : ''}${(m.ivMinusRv * 100).toFixed(1)}pt` : '—', m.ivMinusRv == null ? '' : m.ivMinusRv >= 0 ? 'jd-pos' : 'jd-neg')}
     ${_kv('콜월 / 풋 OI 피크', `${m.callWall ? _px(m.callWall) : '—'} / ${m.putPeak ? _px(m.putPeak) : '—'}${m.symbol === COMBO_SYMBOL && _combo && (m.callWall || m.putPeak) ? `<span class="jd-muted"> (SPX ${m.callWall ? _int(m.callWall * _combo.ratio) : '—'} / ${m.putPeak ? _int(m.putPeak * _combo.ratio) : '—'})</span>` : ''}`)}
@@ -421,6 +441,94 @@ function _scanRow({ m, sc }, i, maxScore) {
     <td><span class="jd-scorebar" style="width:${w}px"></span> ${sc.score.toFixed(0)}</td>
     <td class="jd-why">${_esc(sc.why.join(' · '))}</td>
   </tr>`;
+}
+
+// ── 조회 탭용 ────────────────────────────────────────────────────
+// 시장 기준(IV 방향·VIX·만기 달력)과 지수 국면. 판단 탭이 이미 불러왔으면 그것을 쓰고,
+// 아니면 SPY·SPX만 가볍게 불러온다. 10분 동안 재사용.
+export async function loadMarketContext({ force = false } = {}) {
+  if (!force && _market && Date.now() - _market.at < MARKET_TTL_MS) return _market;
+  if (_marketPromise) return _marketPromise;
+  _marketPromise = (async () => {
+    try {
+      if (!force && _ctxBase && _indexSym && _metrics[_indexSym]) {
+        _market = { at: Date.now(), ctxBase: _ctxBase, idx: _metrics[_indexSym], combo: _combo,
+          spxNote: _indexSym === COMBO_SYMBOL ? null : _spxNote, closesOk: _closesOk, date: _data?.date ?? null };
+        return _market;
+      }
+      const [chainsRes, closesRes, ivRes, spxRes] = await Promise.all([
+        fetch(`${CF_API}/api/v2/chains?near=1&symbol=SPY`),
+        fetch(`${CF_API}/api/v2/closes?days=45&symbol=SPY`).catch(() => null),
+        fetch(`${CF_API}/api/v2/iv-term?symbol=SPY&days=60`).catch(() => null),
+        fetch(`${CF_API}/api/v2/spx-chain`).catch(() => null),
+      ]);
+      if (!chainsRes.ok) throw new Error(`HTTP ${chainsRes.status}`);
+      const data = await chainsRes.json();
+      const closesOk = !!closesRes?.ok;
+      const spyCloses = closesOk ? ((await closesRes.json().catch(() => null))?.closes?.SPY ?? []) : [];
+      const ivData  = ivRes?.ok  ? await ivRes.json().catch(() => null)  : null;
+      const spxData = spxRes?.ok ? await spxRes.json().catch(() => null) : null;
+      const mk = _buildMarket(data, ivData, spxData);
+      const it = mk.tickers.find(t => t.symbol === COMBO_SYMBOL) ?? mk.tickers.find(t => t.symbol === 'SPY');
+      let idx = null;
+      try { idx = it ? analyze(it, { ...mk.ctxBase, closes: spyCloses.map(r => r.close) }) : null; }
+      catch (e) { console.warn('[judge] 지수 분석 실패', e); }
+      _market = { at: Date.now(), ctxBase: mk.ctxBase, idx, combo: mk.combo,
+        spxNote: idx?.symbol === COMBO_SYMBOL ? null : mk.spxNote, closesOk, date: data?.date ?? null };
+      return _market;
+    } finally {
+      _marketPromise = null;
+    }
+  })();
+  return _marketPromise;
+}
+
+// 조회한 종목 하나의 판단 화면을 container에 그린다.
+//   t: { symbol, spot_price, expiries:[{expiry_date, dte, atm_iv, strikes:[{strike, call_oi, put_oi, call_iv, put_iv, avg_iv}]}] }
+//   closes: [{date, close}] | null (21일 실현변동성용), market: loadMarketContext() 결과 | null
+//   opts.marketError: 시장 기준을 못 불러온 이유 (표시용)
+// 반환: analyze 결과 (없으면 null)
+export function renderStockJudge(container, t, closes, market, { marketError = null, sourceNote = '' } = {}) {
+  if (!container) return null;
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+  const base = market?.ctxBase ?? makeContext({ nowMs: Date.now(), today, vixNow: null, vixHist: [] });
+  const closeVals = (closes ?? []).map(r => r.close).filter(v => v > 0);
+  let m = null;
+  try {
+    m = analyze(t, { ...base, nowMs: Date.now(), closes: closeVals.length ? closeVals : null }, { withTerm: true });
+  } catch (e) { console.warn('[judge] 종목 분석 실패', t?.symbol, e); }
+  if (!m) {
+    container.innerHTML = `<div class="jd-wrap"><div class="jd-status">${_esc(t?.symbol ?? '')} 판단에 쓸 미결제약정이 부족합니다.</div></div>`;
+    return null;
+  }
+  // 이 종목 자체의 IV 기간구조 (조회 체인은 120일까지 있어서 90일 IV를 만들 수 있다)
+  m.iv90 = constantMaturityIv(t.expiries, 90);
+  m.ivRatio = (m.atmIv && m.iv90) ? m.atmIv / m.iv90 : null;
+  const idx = market?.idx ?? null;
+
+  const notes = [
+    !market ? `시장 기준을 불러오지 못해${marketError ? `(${_esc(marketError)})` : ''} IV 방향·지수 비교 없이 판단했습니다.` : null,
+    market && !market.ctxBase?.iv ? 'SPY IV 이력이 아직 부족해 IV 방향은 VIX 5일 방향으로 대신 봤습니다.' : null,
+    !closeVals.length ? '이 종목의 일별 종가를 못 받아 실현변동성(IV − 실현) 조건은 빼고 판단했습니다.'
+      : closeVals.length < JUDGE_THRESHOLDS.rvDays + 1 ? `종가가 ${closeVals.length}일치뿐이라 21일 실현변동성은 빼고 판단했습니다.` : null,
+    market?.spxNote ? _esc(market.spxNote) : null,
+  ].filter(Boolean);
+
+  container.innerHTML = `
+  <div class="jd-wrap jd-embed">
+    <div class="jd-header">
+      <span class="jd-title">판단 · ${_esc(m.symbol)}</span>
+      <span class="jd-meta">시장 기준${_marketMeta(market?.ctxBase)}</span>
+    </div>
+    ${notes.map(n => `<div class="jd-note">${n}</div>`).join('')}
+    ${_renderSubject(m, idx, false)}
+    <div class="jd-foot">
+      조회한 종목 체인(120일 이내 만기, 현재가 ±30% 행사가)으로 판단 탭과 같은 엔진을 돌린 결과입니다${sourceNote ? ` (${_esc(sourceNote)})` : ''}.
+      IV 방향은 판단 탭처럼 SPY 30일 IV의 5일 방향을 따르고, 이 종목의 IV 이력은 아직 쌓지 않아 종목 자체 IV의 5일 변화와 90일 IV 고점 꺾임은 보지 않습니다.
+      30÷90은 지금 체인 하나로 만든 값입니다. 추천 전략과 종목 스캔은 지수 화면에만 있습니다.
+    </div>
+  </div>`;
+  return m;
 }
 
 // ── 포맷 ─────────────────────────────────────────────────────────

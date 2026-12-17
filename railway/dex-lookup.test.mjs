@@ -93,12 +93,38 @@ await t('조회: 정상 응답에 spot·데이터 시각·만기 포함', async 
       assert.equal(sym, 'ABC');
       return { data: { current_price: SPOT, options: chain('ABC', [d10], [190, 200, 210]) }, _meta: { provider: 'marketdata', updatedMs } };
     },
+    fetchCloses: async () => Array.from({ length: 60 }, (_, i) => ({ date: ymd(now - (60 - i) * DAY), close: 100 + i })),
   });
   assert.equal(r.ok, true);
   assert.equal(r.symbol, 'ABC');
   assert.equal(r.spot, SPOT);
   assert.equal(r.data_updated_at, new Date(updatedMs).toISOString());
   assert.deepEqual(Object.keys(r.expirations), [d10]);
+  assert.equal(r.closes.length, 45);               // 최근 45일만
+  assert.equal(r.closes[44].close, 159);
+});
+
+await t('조회: 종가를 못 받아도 조회는 성공 (closes = null)', async () => {
+  const r = await lookupSymbolDex('ABC', {
+    fetchChain: async () => ({ data: { current_price: SPOT, options: chain('ABC', [d10], [200]) }, _meta: {} }),
+    fetchCloses: async () => { throw new Error('TwelveData HTTP 429'); },
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.closes, null);
+});
+
+await t('판단 화면용 필드: 실제 OI(거래량 대체 없음)와 콜·풋 IV 따로', async () => {
+  const opts = [
+    { option: occ('ABC', d10, 'C', 200), iv: 0.30, open_interest: 50, volume: 3 },
+    { option: occ('ABC', d10, 'P', 200), iv: 0.40, open_interest: 0,  volume: 9 },
+  ];
+  const s = buildExpirations(opts, SPOT)[d10].strikes[0];
+  assert.equal(s.call_oi, 50);
+  assert.equal(s.put_oi, 0);         // Market 탭용 putOI는 거래량 9로 대신하지만 판단용은 0
+  assert.equal(s.putOI, 9);
+  assert.equal(s.call_iv, 0.3);
+  assert.equal(s.put_iv, 0.4);
+  assert.equal(s.avg_iv, 0.35);
 });
 
 await t('조회: 잘못된 티커는 공급자를 부르지 않고 400', async () => {
