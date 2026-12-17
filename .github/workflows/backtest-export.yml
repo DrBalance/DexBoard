@@ -68,8 +68,12 @@ jobs:
             git checkout --orphan backtest-data
             git rm -rqf --ignore-unmatch . >/dev/null
           fi
-          # 주간 신호: 지난 누적 기록(있으면)과 합쳐 계산
-          node "$GITHUB_WORKSPACE/scripts/backtest/weekly-signals.mjs" "$GITHUB_WORKSPACE/$OUT_DIR" "$PUB/latest/weekly-history.csv"
+          # 주간 신호: 지난 누적 기록(있으면)과 합쳐 계산. 일부 종목만 받은 실행은 누적 기록을 건드리지 않는다
+          if [ -z "$SYMBOLS" ]; then
+            node "$GITHUB_WORKSPACE/scripts/backtest/weekly-signals.mjs" "$GITHUB_WORKSPACE/$OUT_DIR" "$PUB/latest/weekly-history.csv"
+          elif [ -f "$PUB/latest/weekly-history.csv" ]; then
+            cp "$PUB/latest"/weekly-*.csv "$GITHUB_WORKSPACE/$OUT_DIR"/
+          fi
           cd "$PUB"
           rm -rf latest
           mkdir -p latest
