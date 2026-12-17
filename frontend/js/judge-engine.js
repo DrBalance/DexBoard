@@ -677,3 +677,65 @@ export function makeContext({ nowMs, today, vixNow, vixHist, ivTerm = null }) {
     iv: ivTerm?.chg5d != null ? ivTerm : null,
   };
 }
+
+// ─── SPX + SPY 지수 체인 합치기 ───────────────────────────────────
+// SPX 옵션을 SPY 단위로 바꿔 SPY 체인에 더한다.
+//   행사가 K_spx → K_spx ÷ ratio (가까운 strikeStep 단위로 반올림), OI → OI × ratio
+//   (ratio = SPX ÷ SPY. BS 감마는 1/S에 비례하므로 이렇게 바꾸면 달러 GEX·DEX·바나·참이 그대로 보존된다)
+// 같은 만기·행사가는 OI를 더하고 IV는 OI 가중 평균. 만기 ATM IV는 SPY 값을 우선한다.
+// spx: /api/v2/spx-chain 응답 { ratio, date, spx_spot, expiries } — 없거나 이상하면 null
+export const COMBO_SYMBOL = 'SPX+SPY';
+
+export function combineIndexChains(spy, spx, { strikeStep = 1, symbol = COMBO_SYMBOL } = {}) {
+  const k = spx?.ratio;
+  if (!(spy?.spot_price > 0) || !(k > 9 && k < 11) || !spx?.expiries?.length) return null;
+  const byExp = new Map();
+  let spyOi = 0, spxOi = 0;
+
+  const add = (e, conv) => {
+    let x = byExp.get(e.expiry_date);
+    if (!x) {
+      x = { expiry_date: e.expiry_date, dte: e.dte, expiry_type: e.expiry_type, atm_iv: null, _atmSpx: null, _s: new Map() };
+      byExp.set(e.expiry_date, x);
+    }
+    if (conv) x._atmSpx = e.atm_iv ?? x._atmSpx;
+    else { x.atm_iv = e.atm_iv ?? x.atm_iv; x.dte = e.dte ?? x.dte; x.expiry_type = e.expiry_type ?? x.expiry_type; }
+    const mult = conv ? k : 1;
+    for (const s of (e.strikes ?? [])) {
+      const K = conv ? Math.round(s.strike / k / strikeStep) * strikeStep : s.strike;
+      const coi = (s.call_oi ?? 0) * mult, poi = (s.put_oi ?? 0) * mult;
+      if (!(coi > 0 || poi > 0)) continue;
+      if (conv) spxOi += coi + poi; else spyOi += coi + poi;
+      let a = x._s.get(K);
+      if (!a) { a = { strike: K, call_oi: 0, put_oi: 0, cw: 0, cv: 0, pw: 0, pv: 0 }; x._s.set(K, a); }
+      const civ = s.call_iv ?? s.avg_iv ?? s.put_iv, piv = s.put_iv ?? s.avg_iv ?? s.call_iv;
+      a.call_oi += coi; a.put_oi += poi;
+      if (civ > 0) { const w = coi > 0 ? coi : 1e-9; a.cw += w; a.cv += civ * w; }
+      if (piv > 0) { const w = poi > 0 ? poi : 1e-9; a.pw += w; a.pv += piv * w; }
+    }
+  };
+  for (const e of (spy.expiries ?? [])) add(e, false);
+  for (const e of spx.expiries) add(e, true);
+
+  const expiries = [...byExp.values()]
+    .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date))
+    .map(x => {
+      const strikes = [...x._s.values()].sort((a, b) => a.strike - b.strike).map(a => {
+        const call_iv = a.cw > 0 ? a.cv / a.cw : null, put_iv = a.pw > 0 ? a.pv / a.pw : null;
+        return {
+          strike: a.strike, call_oi: a.call_oi, put_oi: a.put_oi, call_iv, put_iv,
+          avg_iv: call_iv && put_iv ? (call_iv + put_iv) / 2 : (call_iv ?? put_iv),
+        };
+      });
+      return { expiry_date: x.expiry_date, dte: x.dte, expiry_type: x.expiry_type, atm_iv: x.atm_iv ?? x._atmSpx, strikes };
+    })
+    .filter(e => e.strikes.length);
+
+  return {
+    symbol, groups: 'INDEX', spot_price: spy.spot_price, expiries,
+    combo: {
+      ratio: k, spxDate: spx.date ?? null, spxSpot: spx.spx_spot ?? null,
+      spxOiShare: spyOi + spxOi > 0 ? spxOi / (spyOi + spxOi) : null,   // SPY 계약 환산 OI 기준
+    },
+  };
+}
