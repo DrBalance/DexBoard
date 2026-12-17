@@ -62,6 +62,17 @@ export function featureRows(symbol, historyByDate, closes) {
     const nextGex = nextLegs.length ? exposures(S, nextLegs).gex : null;
     const nextNegShare = (m.gex < 0 && nextGex != null) ? nextGex / m.gex : null;
 
+    // 델타 쪽 값 (모두 백만 달러, 주식 1주 = S달러 기준)
+    //   dex      : 미결제약정 델타 합 (콜 +, 풋 −) — 종목 판단 탭의 DEX와 같음
+    //   dex_call / dex_put : 콜·풋 따로
+    //   딜러 옵션 델타(콜 롱·풋 숏 가정) = dex_call − dex_put, 헤지는 그 반대
+    //   next_dex / next_charm : 다음 만기에 걸린 델타와 하루 참 흐름
+    //   oi_notional : 전체 미결제약정 × 100주 × S (크기 맞춤용)
+    const callEx = exposures(S, legs.filter(l => !l.put));
+    const putEx  = exposures(S, legs.filter(l => l.put));
+    const nextEx = nextLegs.length ? exposures(S, nextLegs) : null;
+    const oiNotional = legs.reduce((a, l) => a + l.oi, 0) * 100 * S / 1e6;
+
     // 앞쪽 만기 IV ÷ 30일 IV (1보다 크게 튀면 실적 같은 일정이 앞에 있을 가능성)
     const front = expiries.filter(e => e.atm_iv > 0.05 && e.dte >= 3).sort((a, b) => a.dte - b.dte)[0];
     const iv30 = constantMaturityIv(expiries, 30);
@@ -76,6 +87,10 @@ export function featureRows(symbol, historyByDate, closes) {
       call_wall: m.callWall, put_peak: m.putPeak,
       next_expiry: m.nextExpiry, next_share: round(m.nextShare), next_neg_share: round(nextNegShare),
       min_dte: m.minDte, front_ratio: round(frontRatio),
+      dex: round(m.dex, 3), dex_call: round(callEx.dex, 3), dex_put: round(putEx.dex, 3),
+      vanna1: round(m.vanna1, 3), charm1d: round(m.charm1d, 3),
+      next_dex: round(nextEx?.dex, 3), next_charm: round(nextEx?.charm1d, 3),
+      oi_notional: round(oiNotional, 3),
     });
   }
   return rows;
@@ -85,6 +100,7 @@ export const COLUMNS = [
   'date', 'symbol', 'close', 'flip', 'flip_side', 'dist_pct', 'band_pct', 'position',
   'gex', 'gross', 'gex_norm', 'atm_iv', 'rv21', 'rv5', 'call_wall', 'put_peak',
   'next_expiry', 'next_share', 'next_neg_share', 'min_dte', 'front_ratio',
+  'dex', 'dex_call', 'dex_put', 'vanna1', 'charm1d', 'next_dex', 'next_charm', 'oi_notional',
 ];
 
 export function toCsvLine(row, cols = COLUMNS) {

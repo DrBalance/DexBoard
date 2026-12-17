@@ -48,6 +48,10 @@ assert('GEX·gross 숫자', Number.isFinite(r.gex) && r.gross > 0);
 assert('순비율 범위', Math.abs(r.gex_norm) <= 1);
 assert('RV21·RV5 계산', r.rv21 > 0 && r.rv5 > 0);
 assert('다음 만기', r.next_expiry === '2026-12-04', `next=${r.next_expiry} date=${date}`);
+assert('DEX = 콜 + 풋', Math.abs(r.dex - (r.dex_call + r.dex_put)) < 0.01, `dex=${r.dex} call=${r.dex_call} put=${r.dex_put}`);
+assert('콜 델타 +, 풋 델타 −', r.dex_call > 0 && r.dex_put < 0);
+assert('다음 만기 델타는 전체 안쪽', Math.abs(r.next_dex) <= Math.abs(r.dex_call) + Math.abs(r.dex_put));
+assert('바나·참·미결제 규모 숫자', Number.isFinite(r.vanna1) && Number.isFinite(r.charm1d) && Number.isFinite(r.next_charm) && r.oi_notional > 0);
 assert('CSV 열 수', toCsvLine(r).split(',').length === COLUMNS.length);
 
 console.log(`\n${passed} passed, ${failed} failed`);
