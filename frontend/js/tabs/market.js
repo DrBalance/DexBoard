@@ -679,7 +679,8 @@ export function createMarketView(cfg) {
     }));
 
     // zoom 상태 유지 (같은 종목일 때만)
-    const prevZoom = _expiryEmSym === _symbol ? (_expiryEmInst?._zoomRef ?? null) : null;
+    const sameSymbol = _expiryEmSym === _symbol;
+    const prevZoom = sameSymbol ? (_expiryEmInst?._zoomRef ?? null) : null;
     _expiryEmInst?.detach();
     _expiryEmSym = _symbol;
 
@@ -689,6 +690,7 @@ export function createMarketView(cfg) {
       dte:       1,
       label:     '합산 만기 EM · Vanna 기반',
       zoomState: prevZoom,
+      sameSymbol,
     });
   }
 

@@ -80,12 +80,22 @@ await t('동시에 온 요청은 한 번만 부른다', async () => {
   assert.equal(a.price, b.price);
 });
 
-await t('Yahoo 실패 + Finnhub 키 있음: Finnhub로 받는다', async () => {
-  const f = fake([['yahoo', { status: 429, body: {} }], ['finnhub', { status: 200, body: { c: 99, pc: 100, t: 1 } }]]);
+await t('Finnhub 키 있음: Finnhub를 먼저 쓰고 Yahoo는 부르지 않는다', async () => {
+  const f = fake([['yahoo', { status: 200, body: yahooBody(110) }], ['finnhub', { status: 200, body: { c: 99, pc: 100, t: 1 } }]]);
   const r = await getQuote('TSLA', { fetchImpl: f.fetchImpl, now: 1, finnhubKey: 'k' });
   assert.equal(r.ok, true);
   assert.equal(r.source, 'finnhub');
   assert.equal(r.change_pct, -1);
+  assert.equal(f.calls.length, 1);
+  assert.ok(f.calls[0].includes('finnhub.io') && f.calls[0].includes('symbol=TSLA'));
+});
+
+await t('Finnhub 실패: Yahoo로 받는다', async () => {
+  const f = fake([['finnhub', { status: 429, body: {} }], ['yahoo', { status: 200, body: yahooBody(110, 100) }]]);
+  const r = await getQuote('TSLA', { fetchImpl: f.fetchImpl, now: 1, finnhubKey: 'k' });
+  assert.equal(r.ok, true);
+  assert.equal(r.source, 'yahoo');
+  assert.equal(f.calls.length, 2);
 });
 
 await t('둘 다 실패하면 502, 다음 요청 때 다시 시도', async () => {

@@ -1580,10 +1580,13 @@ export function vannaEmBounds(sorted, spot, dte = 1) {
 }
 
 // 넘겨받은 줌을 이어 써도 되는가: 행사가 범위가 같고, 현재가와 행사가 2개 이상이 보일 때
-export function isZoomUsable(zoom, sorted, spot) {
+// sameSymbol: 같은 종목을 현재가만 바꿔 다시 그릴 때. 사용자가 현재가에서 먼 곳을
+//   확대해 보고 있을 수 있으니 현재가가 화면 밖이어도 줌을 지킨다.
+export function isZoomUsable(zoom, sorted, spot, { sameSymbol = false } = {}) {
   if (!zoom || !sorted?.length) return false;
   if (zoom.dataMin !== sorted[0].strike || zoom.dataMax !== sorted[sorted.length - 1].strike) return false;
   if (!(zoom.viewMax > zoom.viewMin)) return false;
+  if (sameSymbol) return true;   // 크게 확대해 행사가가 1개만 보여도 사용자가 고른 화면이다
   if (spot < zoom.viewMin || spot > zoom.viewMax) return false;
   return sorted.filter(s => s.strike >= zoom.viewMin && s.strike <= zoom.viewMax).length >= 2;
 }
@@ -1614,6 +1617,7 @@ export function renderVannaDistChart(el, strikes, spot, opts = {}) {
     label     = '확률 분포 · Vanna Flip',
     markers   = [],   // [{ price, type: 'flip'|'inflection'|'ceiling'|'floor', label }]
     zoomState = null, // 외부에서 zoom 상태 주입 (업데이트 시 유지용)
+    sameSymbol = false, // 같은 종목 다시 그리기 → 현재가가 화면 밖이어도 줌 유지
   } = opts;
 
   // ── 1. 데이터 정렬 ──────────────────────────────────────
@@ -1724,7 +1728,7 @@ export function renderVannaDistChart(el, strikes, spot, opts = {}) {
   // ── 9. 줌 상태 초기화 ──────────────────────────────────
   // 이전 줌은 같은 종목·같은 행사가 범위일 때만 이어 쓴다
   // (다른 종목의 줌을 이어 쓰면 화면 범위에 행사가가 하나도 없어 빈 차트가 된다)
-  const zoom = (isZoomUsable(zoomState, sorted, spot) ? zoomState : null) ?? createZoomState({
+  const zoom = (isZoomUsable(zoomState, sorted, spot, { sameSymbol }) ? zoomState : null) ?? createZoomState({
     minX: minS, maxX: maxS,
     initMin, initMax,
   });
@@ -1992,7 +1996,7 @@ export function renderVannaDistChart(el, strikes, spot, opts = {}) {
       ro.disconnect();
     },
     update(newStrikes, newSpot, newOpts = {}) {
-      renderVannaDistChart(el, newStrikes, newSpot, { ...opts, ...newOpts, zoomState: zoom });
+      renderVannaDistChart(el, newStrikes, newSpot, { sameSymbol: true, ...opts, ...newOpts, zoomState: zoom });
     },
   };
 }
