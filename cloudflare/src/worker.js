@@ -4,6 +4,8 @@
 //   GET  /api/snapshot/prev   → previous snapshot from KV
 //   GET  /api/dex/0dte        → 0DTE SPY 전용 KV (oi15m/oiOpen 포함)
 //   GET  /api/dex/:symbol     → DEX 전체 만기 data (날짜조회 탭용)
+//   GET  /api/lookup/dex/:sym → 조회 탭: 아무 종목 옵션 분석 (Railway 계산 + KV 캐시, lookup.js)
+//   GET  /api/lookup/recent   → 조회 탭 최근 종목
 //   GET  /api/oi/open         → opening snapshot
 //   GET  /api/ai-analysis     → 최신 AI 분석 결과 KV 캐시 (ai:analysis)
 //   GET  /api/spy-price       → SPY 현재가 프록시 (Twelve Data REST → CORS 우회)
@@ -129,6 +131,11 @@ export default {
       const data = await env.DEX_KV.get(`dex:${symbol}`, { type: "json" });
       if (!data) return json({ error: `No data for ${symbol}` }, 200, corsHeaders);
       return json(data, 200, corsHeaders);
+    }
+
+    // ── GET /api/lookup/* (조회 탭 — 일반 종목 옵션 분석) ────────────
+    if (isLookupPath(path)) {
+      return handleLookup(request, env, corsHeaders);
     }
 
     // ── GET /api/oi/open ────────────────────────────────────────
@@ -2050,3 +2057,6 @@ function json(data, status = 200, extraHeaders = {}) {
     headers: { "Content-Type": "application/json", ...extraHeaders },
   });
 }
+
+// 조회 탭 라우트 (파일 끝에 둔 import도 모듈 시작 때 먼저 읽힌다)
+import { handleLookup, isLookupPath } from './lookup.js';

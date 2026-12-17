@@ -172,6 +172,15 @@ await t('데이터 없음(no_data/404)은 빈 옵션 → 호출부가 "옵션 �
   assert.deepEqual(out.data.options, []);
 });
 
+await t('cached 모드 캐시 없음(204)은 재시도 없이 빈 옵션 + notCached 표시', async () => {
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return fakeResponse(204, null); };
+  const out = await fetchOptionChain('NOCACHE');
+  assert.deepEqual(out.data.options, []);
+  assert.equal(out._meta.notCached, true);
+  assert.equal(calls, 1);
+});
+
 await t('토큰이 없으면 호출 없이 명확한 오류', async () => {
   const tok = process.env.MARKETDATA_TOKEN; delete process.env.MARKETDATA_TOKEN;
   let calls = 0; globalThis.fetch = async () => { calls++; return fakeResponse(200, {}); };
