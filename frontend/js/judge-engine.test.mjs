@@ -4,6 +4,7 @@ import {
   isUsDst, expiryCloseMs, yearsToExpiry, buildLegs, gexAt, exposures, findFlip,
   termStructure, termTrend, realizedVol, vixInfo, regime, vannaGates, charmGate,
   analyze, scanScore, makeContext, STRATEGIES, JUDGE_THRESHOLDS,
+  constantMaturityIv, marketIvInfo,
 } from './judge-engine.js';
 import { bsGreeks } from './radar-engine.js';
 
@@ -209,6 +210,47 @@ console.log('\n[analyze·스캔] 통합');
   const tr1 = scanScore({ ...m, gexNorm: -0.5, distBands: -3, position: 'below' }, 'trend', 'expand');
   const tr2 = scanScore({ ...m, gexNorm: -0.2, distBands: -1.5, position: 'below' }, 'trend', 'expand');
   assert('추세 전략: 더 깊은 음감마가 앞', tr1.score > tr2.score);
+}
+
+
+console.log('\n[SPY 상수 만기 IV]');
+{
+  // 20일 16%, 40일 20% → 30일 = √((0.16²·20 + 0.20²·40)/2 / 30)
+  const pts = [{ dte: 2, atm_iv: 0.40 }, { dte: 20, atm_iv: 0.16 }, { dte: 40, atm_iv: 0.20 }, { dte: 85, atm_iv: 0.21 }];
+  const want30 = Math.sqrt(((0.16 ** 2 * 20) + (0.20 ** 2 * 40)) / 2 / 30);
+  assert('30일 = 총분산 보간', near(constantMaturityIv(pts, 30), want30, 1e-12), constantMaturityIv(pts, 30)?.toFixed(4));
+  assert('7일 미만 만기(2일)는 보간에서 뺌', near(constantMaturityIv(pts, 15), 0.16, 1e-12));
+  assert('90일: 마지막 만기 85일 → 그 값', constantMaturityIv(pts, 90) === 0.21);
+  assert('90일: 마지막 만기가 60일이면 null', constantMaturityIv(pts.slice(0, 3).concat([{ dte: 60, atm_iv: 0.2 }]), 90) === null);
+
+  const days = n => Array.from({ length: n }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')}`);
+  // 스크리너 이력만 있을 때: 30일 방향은 스크리너, 기간구조는 dex 지금 값
+  const scrHist = days(6).map((date, i) => ({ date, iv30: 0.15 + i * 0.002 }));   // 0.150 → 0.160
+  const a = marketIvInfo({ termNow: { date: '2026-12-15', iv30: 0.17, iv90: 0.16 }, termHist: [], scrNow30: 0.165, scrHist, today: '2026-12-15' });
+  assert('dex 이력 없으면 30일 방향은 스크리너', a.src30 === 'screener' && a.now === 0.165);
+  assert('5일 변화 = 지금 ÷ 5개 전 − 1', near(a.chg5d, 0.165 / 0.152 - 1, 1e-12), a.chg5d?.toFixed(4));
+  assert('기간구조 30/90 > 1 → 역전', a.inverted === true && near(a.ratio, 0.17 / 0.16, 1e-12));
+  const b = marketIvInfo({ scrNow30: 0.16, scrHist, today: '2026-12-15' });
+  assert('오늘 수집 전이면 마지막 이력(=지금 값)은 뺌', b.histDays === 5, `histDays=${b.histDays}`);
+
+  // 90일 이력 20일: 고점 근처까지 올랐다가 6% 넘게 내려옴 → 꺾임
+  const termHist = days(20).map((date, i) => ({ date, iv30: 0.16, iv90: i < 16 ? 0.15 + i * 0.002 : 0.18 }));
+  const c = marketIvInfo({ termNow: { date: '2026-12-15', iv30: 0.15, iv90: 0.168 }, termHist, today: '2026-12-15' });
+  assert('dex 이력 5일 이상이면 30일 방향도 dex', c.src30 === 'dex');
+  assert('90일 IV가 최근 범위 고점에서 꺾임', c.highTurn === true && c.highTurnBy === '90일', `pos=${c.rangePos}`);
+
+  // 판단 로직: SPY IV가 있으면 VIX 대신 씀
+  const base = { spot: 100, flip: 97, distPct: 0.031, bandPct: 0.01, position: 'above', gex: 50, gexSize: '강', ivMinusRv: 0.03 };
+  const cal = { window: 'B', opex: '2026-12-18' };
+  const vixUp = { now: 18, chg5d: 0.08, max5: 18, min5: 16 };
+  const calmIv = { source: 'SPY', now: 0.15, chg5d: -0.04, max5: 0.156, min5: 0.15, ratio: 0.9, inverted: false };
+  assert('VIX가 올라도 SPY IV가 조용하면 압축', regime(base, { calendar: cal, vix: vixUp, iv: calmIv, ivTerm: calmIv }).key === 'compress');
+  assert('SPY IV가 없으면 VIX로 대신 → 해제', regime(base, { calendar: cal, vix: vixUp }).key === 'release');
+  const ctx = makeContext({ nowMs: NOW, today: '2026-12-15', vixNow: 15, vixHist: [], ivTerm: { ...calmIv, chg5d: null } });
+  assert('5일 변화가 없으면 ctx.iv는 비우고 VIX로 대신', ctx.iv === null && ctx.ivTerm.ratio === 0.9);
+  const g = vannaGates({ vannaFlow: 1, gammaFlow: 40, vanna1: 5, skewRel: 0 },
+    { today: '2026-12-08', calendar: { opex: '2026-12-18', window: 'B' }, iv: { ...calmIv, chg5d: 0.01, ratio: 1.05, inverted: true } });
+  assert('기간구조 역전이면 관문1 통과', g.list[0].pass === true && /역전/.test(g.list[0].why), g.list[0].why);
 }
 
 console.log(`\n결과: ${passed} 통과, ${failed} 실패`);

@@ -10,6 +10,7 @@
 //   GET  /api/prevclose       → 전날 SPY/VIX 종가 (KV snapshot:prevclose)
 //   GET  /api/trading-date    → 현재 거래일 날짜 (Twelve Data 기준)
 //   GET  /api/v2/closes       → 일별 종가 (판단 탭 실현변동성용, 읽기 전용)
+//   GET  /api/v2/iv-term      → SPY 30·90일 IV 기간구조와 이력 (판단 탭 IV 방향용, 읽기 전용)
 // SCREENER v5 (screened_tickers 기반)
 //   GET  /api/screener/symbols        → screened_tickers 심볼 목록
 //   GET  /api/screener/latest         → daily_screener + screened_tickers JOIN
@@ -935,6 +936,39 @@ export default {
       } catch (err) {
         return json({ ok: false, error: err.message }, 500, corsHeaders);
       }
+    }
+
+    // ── GET /api/v2/iv-term?symbol=SPY&days=60 ──────────────────
+    // 판단 탭용 IV 기간구조 재료. 가벼운 응답(행사가 데이터 없음).
+    //   screener:  날짜별 [{dte, atm_iv}] (daily_screener_hist, 7~60DTE) → 30일 IV 이력
+    //   term_now:  KV iv:spy:term  { date, iv30, iv90, updated_at } (dex:spy 전체 만기에서 계산)
+    //   term_hist: KV iv:spy:hist  [{ date, iv30, iv90 }] 일별 이력 (Railway가 쌓음)
+    if (request.method === "GET" && path === "/api/v2/iv-term") {
+      const sym  = (url.searchParams.get("symbol") ?? "SPY").toUpperCase();
+      const days = Math.min(90, Math.max(5, parseInt(url.searchParams.get("days") ?? "60", 10) || 60));
+      const screener = [];
+      try {
+        const rows = await env.DB.prepare(`
+          SELECT date, dte, atm_iv, spot_price
+          FROM daily_screener_hist
+          WHERE ticker = ? AND date >= date('now', '-' || ? || ' days')
+            AND dte >= 7 AND atm_iv IS NOT NULL
+          ORDER BY date ASC, dte ASC
+        `).bind(sym, days).all();
+        const byDate = new Map();
+        for (const r of (rows.results ?? [])) {
+          if (!byDate.has(r.date)) byDate.set(r.date, { date: r.date, spot: r.spot_price, expiries: [] });
+          byDate.get(r.date).expiries.push({ dte: r.dte, atm_iv: r.atm_iv });
+        }
+        screener.push(...byDate.values());
+      } catch (_) { /* 테이블 없음 등 — 빈 배열 */ }
+
+      let term_now = null, term_hist = [];
+      if (sym === "SPY") {
+        try { term_now  = await env.DEX_KV.get("iv:spy:term", { type: "json" }); } catch (_) {}
+        try { term_hist = (await env.DEX_KV.get("iv:spy:hist", { type: "json" })) ?? []; } catch (_) {}
+      }
+      return json({ symbol: sym, screener, term_now, term_hist }, 200, corsHeaders);
     }
 
     // ── GET /api/v2/chains ────────────────────────────────────────
