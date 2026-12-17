@@ -1,5 +1,5 @@
 // features 단위 테스트 — 실행: node scripts/backtest/features.test.mjs
-import { featureRows, isWeekend, collectMs, toCsvLine, COLUMNS, heatmapLevels } from './features.mjs';
+import { featureRows, isWeekend, collectMs, toCsvLine, COLUMNS, heatmapLevels, bsPrice } from './features.mjs';
 
 let passed = 0, failed = 0;
 function assert(label, cond, detail = '') {
@@ -15,7 +15,7 @@ function chain(dte, expiry, ivBase = 0.3) {
       call_oi: k >= 100 ? (k === 105 ? 9000 : 2000) : 300,
       put_oi:  k <= 100 ? (k === 95 ? 6000 : 1500) : 200 });
   }
-  return { expiry_date: expiry, dte, atm_iv: ivBase, strikes };
+  return { expiry_date: expiry, dte, atm_iv: ivBase, call_vol: 1000, put_vol: 500, strikes };
 }
 
 const closes = [];
@@ -84,6 +84,16 @@ const vd = heatmapLevels(100, [ex('2027-01-08', 5, [[94, 0, 3000], [96, 0, 3000]
 assert('바나·참 우세 만기에서도 칸 색 계산', vd.vDom != null && [-1, 0, 1].includes(vd.vType), JSON.stringify(vd));
 assert('기록 행에도 바나 칸', [-1, 0, 1].includes(r.hv_type) && [0, 1].includes(r.hv_dom), `hv_type=${r.hv_type} dom=${r.hv_dom}`);
 assert('빈 만기는 빈칸', heatmapLevels(100, []).cur == null);
+
+// 베팅 금액: 블랙숄즈 값과 네모 자리 프리미엄
+const bp = bsPrice(100, 100, 30, 0.3);
+assert('ATM 30일 콜 값 ≈ 3.6', Math.abs(bp.call - 3.63) < 0.1, `call=${bp.call}`);
+assert('풋콜 패리티', Math.abs(bp.call - bp.put - (100 - 100 * Math.exp(-0.05 * 30 / 365))) < 1e-9);
+assert('전체 프리미엄 > 네모 자리 프리미엄 > 0', ha.prem > ha.callAlignPrem && ha.callAlignPrem > 0 && ha.putAlignPrem > 0, `${ha.prem} ${ha.callAlignPrem} ${ha.putAlignPrem}`);
+const one = heatmapLevels(100, [ex('2027-01-15', 30, [[110, 1000, 0]])]);
+const px110 = bsPrice(100, 110, 30, 0.3).call;
+assert('네모 자리 프리미엄 = OI × 값 × 100', Math.abs(one.callAlignPrem - 1000 * px110 * 100 / 1e6) < 1e-9, `${one.callAlignPrem}`);
+assert('기록 행 프리미엄·거래량', r.opt_prem > 0 && r.opt_vol === 3000 && r.opt_turnover > 0, `prem=${r.opt_prem} vol=${r.opt_vol} turn=${r.opt_turnover}`);
 assert('CSV 열 수', toCsvLine(r).split(',').length === COLUMNS.length);
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -81,6 +81,14 @@ export function featureRows(symbol, historyByDate, closes) {
 
     const hm = heatmapLevels(S, expiries);
 
+    // 옵션 거래 활발도: 그날 거래량(만기별 call_vol+put_vol 합, 계약 수)과 미결제약정 대비 회전율
+    let vol = 0, hasVol = false, oiAll = 0;
+    for (const e of expiries) {
+      if (e.call_vol != null || e.put_vol != null) { hasVol = true; vol += (e.call_vol ?? 0) + (e.put_vol ?? 0); }
+      const eo = (e.call_oi ?? 0) + (e.put_oi ?? 0);
+      oiAll += eo > 0 ? eo : (e.strikes ?? []).reduce((a, k) => a + (k.call_oi ?? 0) + (k.put_oi ?? 0), 0);
+    }
+
     rows.push({
       date, symbol, close: round(S, 4),
       flip: round(m.flip, 4), flip_side: m.flipSide, dist_pct: round(m.distPct), band_pct: round(m.bandPct),
@@ -100,6 +108,8 @@ export function featureRows(symbol, historyByDate, closes) {
       hm_exp_n: hm.expN, hm_call_align: hm.callAlign, hm_call_align_pct: round(hm.callAlignPct),
       hm_put_align: hm.putAlign, hm_put_align_pct: round(hm.putAlignPct),
       hv_dom: hm.vDom, hv_type: hm.vType, hv_mag: round(hm.vMag), hv_ceil_pct: round(hm.vCeil), hv_floor_pct: round(hm.vFloor),
+      opt_prem: round(hm.prem, 3), hm_call_align_prem: round(hm.callAlignPrem, 3), hm_put_align_prem: round(hm.putAlignPrem, 3),
+      opt_vol: hasVol ? vol : null, opt_turnover: hasVol && oiAll > 0 ? round(vol / oiAll) : null,
     });
   }
   return rows;
@@ -122,7 +132,28 @@ export function featureRows(symbol, historyByDate, closes) {
 //   녹색과 빨강을 맞바꾸므로 여기선 원래 부호로 적고 채점 때 뒤집는다 (vDom=0인 행만)
 //   vType : 현재가 칸(현재가 이하 첫 행사가) 색, vMag : 그 칸 |바나| ÷ 최대 |바나|
 //   vCeil / vFloor : 같은 색 덩어리가 끝나고 색이 바뀌는 위·아래 행사가까지 거리(%)
+// ④ 베팅 금액 ($M, 블랙숄즈로 어림한 미결제약정 프리미엄)
+//   prem : 히트맵 범위(DTE 1~60, ±30%) 전체 콜+풋 프리미엄
+//   callAlignPrem / putAlignPrem : 네모가 줄 선 행사가의 콜·풋 프리미엄 (그 범위 모든 만기 합)
 export const HM_STRONG = 0.5;
+
+// 옵션 값 (블랙숄즈, 금리 5%) — 미결제약정에 걸린 프리미엄(베팅 금액)을 어림할 때 씀
+function ncdf(x) {
+  const t = 1 / (1 + 0.2316419 * Math.abs(x));
+  const d = 0.3989422804014327 * Math.exp(-x * x / 2);
+  const p = d * t * (0.31938153 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  return x >= 0 ? 1 - p : p;
+}
+export function bsPrice(S, K, dte, iv, r = 0.05) {
+  const T = Math.max(dte, 2 / 24) / 365;
+  if (!(S > 0 && K > 0 && iv > 0)) return { call: 0, put: 0 };
+  const sq = iv * Math.sqrt(T);
+  const d1 = (Math.log(S / K) + (r + iv * iv / 2) * T) / sq, d2 = d1 - sq;
+  const disc = K * Math.exp(-r * T);
+  const call = S * ncdf(d1) - disc * ncdf(d2);
+  return { call: Math.max(call, 0), put: Math.max(call - S + disc, 0) };
+}
+
 export function siteStrikes(S, e, range = 0.3) {
   const dte = e.dte ?? 0;
   const rows = [];
@@ -136,7 +167,9 @@ export function siteStrikes(S, e, range = 0.3) {
     const g = calcGreeks(S, K, dte === 0 ? 0.001 : dte, iv);
     if (!g) continue;
     const net = callOI - putOI;
-    rows.push({ strike: K, dex: g.delta * net * 100 / 1e6, vanna: g.vanna * net * 100 * S / 1e6, charm: g.charm * net * 100 / 1e6 });
+    const px = bsPrice(S, K, dte, iv);
+    rows.push({ strike: K, dex: g.delta * net * 100 / 1e6, vanna: g.vanna * net * 100 * S / 1e6, charm: g.charm * net * 100 / 1e6,
+      callPrem: callOI * px.call * 100 / 1e6, putPrem: putOI * px.put * 100 / 1e6 });
   }
   return rows.sort((a, b) => a.strike - b.strike);
 }
@@ -144,6 +177,7 @@ export function siteStrikes(S, e, range = 0.3) {
 export function heatmapLevels(S, expiries, { minDte = 1, maxDte = 60, range = 0.3, strong = HM_STRONG } = {}) {
   const out = { cur: null, max: null, greenUp: null, greenDn: null, redUp: null, redDn: null,
     expN: 0, callAlign: null, callAlignPct: null, putAlign: null, putAlignPct: null,
+    prem: null, callAlignPrem: null, putAlignPrem: null,
     vDom: null, vType: null, vMag: null, vCeil: null, vFloor: null };
   const exps = (expiries ?? []).filter(e => (e.dte ?? -1) >= minDte && e.dte <= maxDte)
     .sort((a, b) => String(a.expiry_date).localeCompare(String(b.expiry_date)));
@@ -191,6 +225,17 @@ export function heatmapLevels(S, expiries, { minDte = 1, maxDte = 60, range = 0.
   if (tc) { out.callAlign = tc[1]; out.callAlignPct = (tc[0] - S) / S * 100; }
   if (tp) { out.putAlign = tp[1]; out.putAlignPct = (S - tp[0]) / S * 100; }
 
+  // ④ 베팅 금액
+  let prem = 0, cap = 0, pap = 0;
+  for (const rows of perExp) for (const r of rows) {
+    prem += r.callPrem + r.putPrem;
+    if (tc && r.strike === tc[0]) cap += r.callPrem;
+    if (tp && r.strike === tp[0]) pap += r.putPrem;
+  }
+  out.prem = prem;
+  if (tc) out.callAlignPrem = cap;
+  if (tp) out.putAlignPrem = pap;
+
   // ③ D·Van 줄 (가장 가까운 만기)
   const fr = perExp[0];
   const totDex = fr.reduce((a, r) => a + r.dex, 0), totVan = fr.reduce((a, r) => a + r.vanna, 0);
@@ -220,6 +265,7 @@ export const COLUMNS = [
   'hm_cur', 'hm_max', 'hm_green_up', 'hm_green_dn', 'hm_red_up', 'hm_red_dn',
   'hm_exp_n', 'hm_call_align', 'hm_call_align_pct', 'hm_put_align', 'hm_put_align_pct',
   'hv_dom', 'hv_type', 'hv_mag', 'hv_ceil_pct', 'hv_floor_pct',
+  'opt_prem', 'hm_call_align_prem', 'hm_put_align_prem', 'opt_vol', 'opt_turnover',
 ];
 
 export function toCsvLine(row, cols = COLUMNS) {

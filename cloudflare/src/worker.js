@@ -1101,7 +1101,7 @@ export default {
       if (daysParam >= 1) {
         const histRows = await env.DB.prepare(`
           SELECT ticker, date, expiry_date, dte, expiry_type,
-                 atm_iv, call_oi, put_oi, flip_strike, strike_data,
+                 atm_iv, call_oi, put_oi, call_vol, put_vol, flip_strike, strike_data,
                  spot_price
           FROM daily_screener_hist
           WHERE date >= date('now', '-' || ? || ' days') AND dte >= ${SCREENER_MIN_DTE}
@@ -1127,6 +1127,7 @@ export default {
           history[r.date][r.ticker].expiries.push({
             expiry_date: r.expiry_date, dte: r.dte, expiry_type: r.expiry_type,
             atm_iv: r.atm_iv, call_oi: r.call_oi, put_oi: r.put_oi,
+            call_vol: r.call_vol ?? null, put_vol: r.put_vol ?? null,
             flip_strike: r.flip_strike, strikes,
           });
         }
