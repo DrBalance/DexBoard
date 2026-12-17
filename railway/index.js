@@ -11,6 +11,7 @@ import { calculateAndStore, collectSymbol, getTodayET } from "./vanna_analyzer.j
 import { runScreenerCollection, fetchScreenerSymbols, analyzeSymbol, saveSymbolRows, updateScreenedTicker, runWatchlistScan, pruneWatchlistGroup } from "./screener-engine.js";
 import { fetchChartData, VALID_RESOLUTIONS } from "./chart-api.js";
 import { lookupSymbolDex } from "./dex-lookup.js";
+import { getQuote } from "./quote.js";
 
 const TWELVE_KEY = process.env.TWELVE_KEY || "";
 const PORT        = process.env.PORT        || 8080;
@@ -899,6 +900,26 @@ if (req.method === "GET" && req.url.startsWith("/analyze-symbol")) {
     sendJSON(res, 500, { ok: false, error: err.message });
     return;
   }
+}
+
+// ── GET /quote?symbol=NVDA ───────────────────────────────────────
+// 조회 탭 현재가 (Yahoo → Finnhub, 크레딧 없음, 10초 메모리 캐시)
+if (req.method === "GET" && req.url.startsWith("/quote?")) {
+  const auth = req.headers["x-cron-secret"];
+  if (CRON_SECRET && auth !== CRON_SECRET) {
+    sendJSON(res, 401, { error: "Unauthorized" });
+    return;
+  }
+  const symbol = new URL(req.url, "http://localhost").searchParams.get("symbol");
+  let result;
+  try {
+    result = await getQuote(symbol);
+  } catch (e) {
+    result = { ok: false, status: 500, reason: 'internal', error: e.message };
+  }
+  const { status, ...payload } = result;
+  sendJSON(res, status ?? 200, payload);
+  return;
 }
 
 // ── POST /dex-lookup ─────────────────────────────────────────────

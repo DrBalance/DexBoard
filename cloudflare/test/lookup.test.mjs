@@ -129,5 +129,40 @@ await t('최근 목록: 같은 종목은 맨 앞으로, 중복 없이', async ()
   assert.deepEqual((await res.json()).symbols.map(x => x.symbol), ['AAA', 'BBB']);
 });
 
+await t('현재가: Railway /quote를 비밀값과 함께 부르고 KV에는 쓰지 않는다', async () => {
+  const kv = fakeKV();
+  const r  = railway(200, { ok: true, symbol: 'NVDA', price: 181.2, change_pct: 1.5 });
+  assert.ok(isLookupPath('/api/lookup/quote/NVDA'));
+  const res = await handleLookup(get('/api/lookup/quote/nvda'), env(kv), {}, { fetchImpl: r.fetchImpl, now: NOW });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).price, 181.2);
+  assert.equal(r.calls[0].url, 'https://rail.example/quote?symbol=NVDA');
+  assert.equal(r.calls[0].init.headers['x-cron-secret'], 's3cret');
+  assert.equal(kv.puts.length, 0);
+  assert.equal(res.headers.get('Cache-Control'), 'no-store');
+});
+
+await t('현재가: 잘못된 티커는 400, Railway를 부르지 않음', async () => {
+  const r = railway(200, {});
+  const res = await handleLookup(get('/api/lookup/quote/%E0%A4%A'), env(fakeKV()), {}, { fetchImpl: r.fetchImpl, now: NOW });
+  assert.equal(res.status, 400);
+  const res2 = await handleLookup(get('/api/lookup/quote/1ABC'), env(fakeKV()), {}, { fetchImpl: r.fetchImpl, now: NOW });
+  assert.equal(res2.status, 400);
+  assert.equal(r.calls.length, 0);
+});
+
+await t('현재가: Railway 실패는 이유와 함께 그대로 알린다', async () => {
+  const r = railway(502, { ok: false, reason: 'quote_failed', error: 'Yahoo HTTP 429' });
+  const res = await handleLookup(get('/api/lookup/quote/NVDA'), env(fakeKV()), {}, { fetchImpl: r.fetchImpl, now: NOW });
+  assert.equal(res.status, 502);
+  const body = await res.json();
+  assert.equal(body.reason, 'quote_failed');
+  assert.match(body.error, /429/);
+  const boom = await handleLookup(get('/api/lookup/quote/NVDA'), env(fakeKV()), {},
+    { fetchImpl: async () => { throw new Error('down'); }, now: NOW });
+  assert.equal(boom.status, 502);
+  assert.match((await boom.json()).error, /down/);
+});
+
 console.log(`\n결과: ${pass} 통과, ${fail} 실패`);
 if (fail) process.exit(1);
