@@ -68,6 +68,17 @@ assert('현재가 칸(100)은 옅은 녹색', h.cur > 0 && h.cur < 0.5, `cur=${h
 assert('위쪽 진한 녹색 10%', Math.abs(h.greenUp - 10) < 1e-9, `greenUp=${h.greenUp}`);
 assert('아래쪽 진한 빨강 10%', Math.abs(h.redDn - 10) < 1e-9, `redDn=${h.redDn}`);
 assert('아래쪽 진한 녹색·위쪽 진한 빨강은 없음', h.greenDn == null && h.redUp == null);
+// 네모 정렬: 세 만기 모두 콜 네모가 110, 풋 네모는 두 만기가 90
+const al = [];
+for (const [e, T] of [['A', 10], ['B', 30], ['C', 50]]) {
+  al.push({ K: 110, T: T / 365, iv: 0.3, q: 4000, oi: 4000, put: false, expiry: e });
+  al.push({ K: 105, T: T / 365, iv: 0.3, q: 500, oi: 500, put: false, expiry: e });
+  al.push({ K: e === 'C' ? 95 : 90, T: T / 365, iv: 0.3, q: -6000, oi: 6000, put: true, expiry: e });
+}
+const ha = heatmapLevels(100, al);
+assert('만기 3개', ha.expN === 3);
+assert('콜 네모 3개가 110에 정렬', ha.callAlign === 3 && Math.abs(ha.callAlignPct - 10) < 1e-9, `${ha.callAlign} ${ha.callAlignPct}`);
+assert('풋 네모 2개가 90에 정렬', ha.putAlign === 2 && Math.abs(ha.putAlignPct - 10) < 1e-9, `${ha.putAlign} ${ha.putAlignPct}`);
 assert('빈 다리는 빈칸', heatmapLevels(100, []).cur == null);
 assert('CSV 열 수', toCsvLine(r).split(',').length === COLUMNS.length);
 

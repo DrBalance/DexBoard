@@ -97,6 +97,8 @@ export function featureRows(symbol, historyByDate, closes) {
       hm_cur: round(hm.cur), hm_max: round(hm.max, 3),
       hm_green_up: round(hm.greenUp), hm_green_dn: round(hm.greenDn),
       hm_red_up: round(hm.redUp), hm_red_dn: round(hm.redDn),
+      hm_exp_n: hm.expN, hm_call_align: hm.callAlign, hm_call_align_pct: round(hm.callAlignPct),
+      hm_put_align: hm.putAlign, hm_put_align_pct: round(hm.putAlignPct),
     });
   }
   return rows;
@@ -108,18 +110,46 @@ export function featureRows(symbol, historyByDate, closes) {
 //   max      : 그 줄의 최대 |DEX| (백만 달러)
 //   green_up / green_dn : 위·아래로 가장 가까운 진한 녹색 칸(+0.5 이상)까지 거리 (% , 없으면 빈칸)
 //   red_up   / red_dn   : 같은 방식의 진한 빨강 칸(−0.5 이하)
+//   exp_n    : 더한 만기 수
+//   call_align / call_align_pct : 만기 줄의 콜 네모(M)가 가장 많이 겹친 행사가의 만기 수와 현재가 위 거리(%)
+//   put_align  / put_align_pct  : 풋 네모(m)가 가장 많이 겹친 행사가의 만기 수와 현재가 아래 거리(%)
 export const HM_STRONG = 0.5;
 export function heatmapLevels(S, legs, { maxDte = 60, range = 0.3, strong = HM_STRONG } = {}) {
-  const out = { cur: null, max: null, greenUp: null, greenDn: null, redUp: null, redDn: null };
+  const out = { cur: null, max: null, greenUp: null, greenDn: null, redUp: null, redDn: null,
+    expN: 0, callAlign: null, callAlignPct: null, putAlign: null, putAlignPct: null };
   const byK = new Map();
+  const byExp = new Map();   // 만기 → (행사가 → DEX)
   for (const l of legs) {
     if (l.T * 365 > maxDte + 0.5) continue;
     if (l.K < S * (1 - range) || l.K > S * (1 + range)) continue;
     const g = bsGreeks(S, l.K, Math.max(l.T, 1 / (365 * 24 * 60)) * 365, l.iv);
     const dOpt = l.put ? g.delta - 1 : g.delta;
-    byK.set(l.K, (byK.get(l.K) ?? 0) + dOpt * l.oi * 100 * S / 1e6);
+    const v = dOpt * l.oi * 100 * S / 1e6;
+    byK.set(l.K, (byK.get(l.K) ?? 0) + v);
+    const key = l.expiry ?? l.T;
+    if (!byExp.has(key)) byExp.set(key, new Map());
+    const em = byExp.get(key);
+    em.set(l.K, (em.get(l.K) ?? 0) + v);
   }
   if (!byK.size) return out;
+
+  // 만기 줄마다 네모 칸: M(현재가 위 가장 큰 + DEX), m(현재가 이하 가장 큰 − DEX). 화면의 Ql과 같은 규칙
+  // 여러 만기의 네모가 같은 행사가에 줄 서 있으면(정렬) 원월물까지 나눠 건 큰 베팅으로 본다
+  const callCount = new Map(), putCount = new Map();
+  for (const em of byExp.values()) {
+    let M = null, mK = null;
+    for (const [k, v] of em) {
+      if (v > 0 && k > S && (M == null || v > em.get(M))) M = k;
+      if (v < 0 && k <= S && (mK == null || v < em.get(mK))) mK = k;
+    }
+    if (M != null) callCount.set(M, (callCount.get(M) ?? 0) + 1);
+    if (mK != null) putCount.set(mK, (putCount.get(mK) ?? 0) + 1);
+  }
+  out.expN = byExp.size;
+  const top = m => [...m].sort((a, b) => b[1] - a[1] || Math.abs(a[0] - S) - Math.abs(b[0] - S))[0];
+  const tc = top(callCount), tp = top(putCount);
+  if (tc) { out.callAlign = tc[1]; out.callAlignPct = (tc[0] - S) / S * 100; }
+  if (tp) { out.putAlign = tp[1]; out.putAlignPct = (S - tp[0]) / S * 100; }
   const ks = [...byK.keys()].sort((a, b) => a - b);
   const max = Math.max(...ks.map(k => Math.abs(byK.get(k))));
   if (!(max > 0)) return out;
@@ -150,6 +180,7 @@ export const COLUMNS = [
   'next_expiry', 'next_share', 'next_neg_share', 'min_dte', 'front_ratio',
   'dex', 'dex_call', 'dex_put', 'vanna1', 'charm1d', 'next_dex', 'next_charm', 'oi_notional',
   'hm_cur', 'hm_max', 'hm_green_up', 'hm_green_dn', 'hm_red_up', 'hm_red_dn',
+  'hm_exp_n', 'hm_call_align', 'hm_call_align_pct', 'hm_put_align', 'hm_put_align_pct',
 ];
 
 export function toCsvLine(row, cols = COLUMNS) {
