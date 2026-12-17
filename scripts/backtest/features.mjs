@@ -11,6 +11,7 @@ import { analyze, makeContext, buildLegs, exposures, constantMaturityIv } from '
 
 // 미 동부 17:30 (수집 시각)의 UTC ms. 서머타임은 judge-engine과 같은 규칙으로 본다.
 import { isUsDst } from '../../frontend/js/judge-engine.js';
+import { bsGreeks } from '../../frontend/js/radar-engine.js';
 export function collectMs(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   const utcHour = isUsDst(dateStr) ? 21 : 22;  // 17:30 ET = 21:30 UTC(서머타임) / 22:30 UTC
@@ -78,6 +79,8 @@ export function featureRows(symbol, historyByDate, closes) {
     const iv30 = constantMaturityIv(expiries, 30);
     const frontRatio = (front && iv30) ? front.atm_iv / iv30 : null;
 
+    const hm = heatmapLevels(S, legs);
+
     rows.push({
       date, symbol, close: round(S, 4),
       flip: round(m.flip, 4), flip_side: m.flipSide, dist_pct: round(m.distPct), band_pct: round(m.bandPct),
@@ -91,9 +94,54 @@ export function featureRows(symbol, historyByDate, closes) {
       vanna1: round(m.vanna1, 3), charm1d: round(m.charm1d, 3),
       next_dex: round(nextEx?.dex, 3), next_charm: round(nextEx?.charm1d, 3),
       oi_notional: round(oiNotional, 3),
+      hm_cur: round(hm.cur), hm_max: round(hm.max, 3),
+      hm_green_up: round(hm.greenUp), hm_green_dn: round(hm.greenDn),
+      hm_red_up: round(hm.redUp), hm_red_dn: round(hm.redDn),
     });
   }
   return rows;
+}
+
+// 조회 탭 DEX 히트맵의 '합산' 줄을 다시 계산 (60일 안 만기, 가중치 1, 현재가 ±30% 행사가)
+//   행사가별 DEX(백만 달러) ÷ 그 줄의 최대 |DEX| = 칸의 진하기 (−1 진한 빨강 ~ +1 진한 녹색)
+//   cur      : 현재가에 가장 가까운 행사가 칸의 값
+//   max      : 그 줄의 최대 |DEX| (백만 달러)
+//   green_up / green_dn : 위·아래로 가장 가까운 진한 녹색 칸(+0.5 이상)까지 거리 (% , 없으면 빈칸)
+//   red_up   / red_dn   : 같은 방식의 진한 빨강 칸(−0.5 이하)
+export const HM_STRONG = 0.5;
+export function heatmapLevels(S, legs, { maxDte = 60, range = 0.3, strong = HM_STRONG } = {}) {
+  const out = { cur: null, max: null, greenUp: null, greenDn: null, redUp: null, redDn: null };
+  const byK = new Map();
+  for (const l of legs) {
+    if (l.T * 365 > maxDte + 0.5) continue;
+    if (l.K < S * (1 - range) || l.K > S * (1 + range)) continue;
+    const g = bsGreeks(S, l.K, Math.max(l.T, 1 / (365 * 24 * 60)) * 365, l.iv);
+    const dOpt = l.put ? g.delta - 1 : g.delta;
+    byK.set(l.K, (byK.get(l.K) ?? 0) + dOpt * l.oi * 100 * S / 1e6);
+  }
+  if (!byK.size) return out;
+  const ks = [...byK.keys()].sort((a, b) => a - b);
+  const max = Math.max(...ks.map(k => Math.abs(byK.get(k))));
+  if (!(max > 0)) return out;
+  out.max = max;
+  const near = ks.reduce((a, k) => Math.abs(k - S) < Math.abs(a - S) ? k : a, ks[0]);
+  out.cur = byK.get(near) / max;
+  const pct = k => Math.abs(k - S) / S * 100;
+  for (const k of ks) {
+    const v = byK.get(k) / max;
+    if (k > S) {
+      if (v >= strong && out.greenUp == null) out.greenUp = pct(k);
+      if (v <= -strong && out.redUp == null) out.redUp = pct(k);
+    }
+  }
+  for (const k of [...ks].reverse()) {
+    const v = byK.get(k) / max;
+    if (k <= S) {
+      if (v >= strong && out.greenDn == null) out.greenDn = pct(k);
+      if (v <= -strong && out.redDn == null) out.redDn = pct(k);
+    }
+  }
+  return out;
 }
 
 export const COLUMNS = [
@@ -101,6 +149,7 @@ export const COLUMNS = [
   'gex', 'gross', 'gex_norm', 'atm_iv', 'rv21', 'rv5', 'call_wall', 'put_peak',
   'next_expiry', 'next_share', 'next_neg_share', 'min_dte', 'front_ratio',
   'dex', 'dex_call', 'dex_put', 'vanna1', 'charm1d', 'next_dex', 'next_charm', 'oi_notional',
+  'hm_cur', 'hm_max', 'hm_green_up', 'hm_green_dn', 'hm_red_up', 'hm_red_dn',
 ];
 
 export function toCsvLine(row, cols = COLUMNS) {

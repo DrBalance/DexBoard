@@ -1,5 +1,5 @@
 // features 단위 테스트 — 실행: node scripts/backtest/features.test.mjs
-import { featureRows, isWeekend, collectMs, toCsvLine, COLUMNS } from './features.mjs';
+import { featureRows, isWeekend, collectMs, toCsvLine, COLUMNS, heatmapLevels } from './features.mjs';
 
 let passed = 0, failed = 0;
 function assert(label, cond, detail = '') {
@@ -52,6 +52,23 @@ assert('DEX = 콜 + 풋', Math.abs(r.dex - (r.dex_call + r.dex_put)) < 0.01, `de
 assert('콜 델타 +, 풋 델타 −', r.dex_call > 0 && r.dex_put < 0);
 assert('다음 만기 델타는 전체 안쪽', Math.abs(r.next_dex) <= Math.abs(r.dex_call) + Math.abs(r.dex_put));
 assert('바나·참·미결제 규모 숫자', Number.isFinite(r.vanna1) && Number.isFinite(r.charm1d) && Number.isFinite(r.next_charm) && r.oi_notional > 0);
+assert('히트맵 현재가 칸은 −1~1', r.hm_cur != null && Math.abs(r.hm_cur) <= 1 && r.hm_max > 0, `hm_cur=${r.hm_cur}`);
+
+// 히트맵: 손으로 만든 다리 — 110에 큰 콜(진한 녹색), 90에 큰 풋(진한 빨강), 100엔 작은 콜
+const T30 = 30 / 365;
+const hl = [
+  { K: 110, T: T30, iv: 0.3, q: 5000, oi: 5000, put: false },
+  { K: 90,  T: T30, iv: 0.3, q: -5000, oi: 5000, put: true },
+  { K: 100, T: T30, iv: 0.3, q: 300, oi: 300, put: false },
+  { K: 115, T: 90 / 365, iv: 0.3, q: 99999, oi: 99999, put: false },   // 60일 넘는 만기는 빠짐
+  { K: 140, T: T30, iv: 0.3, q: 99999, oi: 99999, put: false },        // ±30% 밖은 빠짐
+];
+const h = heatmapLevels(100, hl);
+assert('현재가 칸(100)은 옅은 녹색', h.cur > 0 && h.cur < 0.5, `cur=${h.cur}`);
+assert('위쪽 진한 녹색 10%', Math.abs(h.greenUp - 10) < 1e-9, `greenUp=${h.greenUp}`);
+assert('아래쪽 진한 빨강 10%', Math.abs(h.redDn - 10) < 1e-9, `redDn=${h.redDn}`);
+assert('아래쪽 진한 녹색·위쪽 진한 빨강은 없음', h.greenDn == null && h.redUp == null);
+assert('빈 다리는 빈칸', heatmapLevels(100, []).cur == null);
 assert('CSV 열 수', toCsvLine(r).split(',').length === COLUMNS.length);
 
 console.log(`\n${passed} passed, ${failed} failed`);
