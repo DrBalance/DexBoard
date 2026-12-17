@@ -1,0 +1,73 @@
+name: Backtest data export
+
+# 종목 매매 원칙 검증용: 워커에 쌓인 옵션 기록(최대 90일)과 종가를 받아
+# 날짜·종목별 판단 값을 계산하고 backtest-data 브랜치의 latest/ 폴더에 저장한다.
+# 워커는 읽기만 한다 (공개 GET 엔드포인트).
+
+on:
+  workflow_dispatch:
+    inputs:
+      symbols:
+        description: '쉼표로 구분한 종목 (비우면 스크리너 전체)'
+        required: false
+        default: ''
+      days:
+        description: '기록 기간 (달력일, 최대 90)'
+        required: false
+        default: '90'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: backtest-export
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      WORKER_URL: https://drbalance-dex.weoncheonlee.workers.dev
+      OUT_DIR: backtest-out
+      SYMBOLS: ${{ github.event.inputs.symbols }}
+      DAYS: ${{ github.event.inputs.days }}
+      CONCURRENCY: '3'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Test
+        run: |
+          node frontend/js/judge-engine.test.mjs
+          node scripts/backtest/features.test.mjs
+
+      - name: Export
+        run: node scripts/backtest/export-history.mjs
+
+      - name: Publish to backtest-data branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          PUB="$RUNNER_TEMP/pub"
+          if git ls-remote --exit-code --heads origin backtest-data >/dev/null; then
+            git fetch --depth=1 origin backtest-data
+            git worktree add -B backtest-data "$PUB" FETCH_HEAD
+          else
+            git worktree add --detach "$PUB"
+            cd "$PUB"
+            git checkout --orphan backtest-data
+            git rm -rqf --ignore-unmatch . >/dev/null
+          fi
+          cd "$PUB"
+          rm -rf latest
+          mkdir -p latest
+          cp "$GITHUB_WORKSPACE/$OUT_DIR"/* latest/
+          gzip -9 latest/features.csv latest/closes.csv
+          git add -A latest
+          git commit -m "backtest export ${GITHUB_RUN_ID}" || echo "변경 없음"
+          git push origin backtest-data
