@@ -11,6 +11,7 @@
 import { CF_API } from '../config.js';
 import {
   analyze, makeContext, scanScore, STRATEGIES, JUDGE_THRESHOLDS,
+  constantMaturityIv, marketIvInfo,
 } from '../judge-engine.js';
 
 let _data = null;
@@ -41,9 +42,10 @@ function _panel() { return document.getElementById('tab-judge'); }
 async function _load() {
   _loading = true;
   try {
-    const [chainsRes, closesRes] = await Promise.all([
+    const [chainsRes, closesRes, ivRes] = await Promise.all([
       fetch(`${CF_API}/api/v2/chains?near=1`),   // 0~2DTE 근월물 포함
       fetch(`${CF_API}/api/v2/closes?days=45`).catch(() => null),
+      fetch(`${CF_API}/api/v2/iv-term?symbol=SPY&days=60`).catch(() => null),   // SPY 30·90일 IV
     ]);
     if (!chainsRes.ok) throw new Error(`HTTP ${chainsRes.status}`);
     _data = await chainsRes.json();
@@ -53,7 +55,18 @@ async function _load() {
     const vixRaw = _data?.vix;
     const vixNow = (vixRaw != null && typeof vixRaw === 'object') ? vixRaw.price : vixRaw;
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
-    _ctxBase = makeContext({ nowMs: Date.now(), today, vixNow: +vixNow || null, vixHist: _data?.vix_hist ?? [] });
+
+    // IV 방향 기준: SPY 30일·90일 IV (두 만기 사이 총분산 보간). VIX는 참고로만 표시
+    const ivData = ivRes?.ok ? await ivRes.json().catch(() => null) : null;
+    const spy = (_data.tickers ?? []).find(t => t.symbol === 'SPY');
+    const ivTerm = marketIvInfo({
+      termNow:  ivData?.term_now ?? null,
+      termHist: ivData?.term_hist ?? [],
+      scrNow30: spy ? constantMaturityIv(spy.expiries, 30) : null,
+      scrHist:  (ivData?.screener ?? []).map(d => ({ date: d.date, iv30: constantMaturityIv(d.expiries, 30) })),
+      today,
+    });
+    _ctxBase = makeContext({ nowMs: Date.now(), today, vixNow: +vixNow || null, vixHist: _data?.vix_hist ?? [], ivTerm });
 
     _metrics = {};
     _detail = {};
@@ -97,6 +110,8 @@ function _render() {
   const idx = _indexSym ? _detailOf(_indexSym) : null;
   const subj = _subject ? _detailOf(_subject) : idx;
   const v = _ctxBase?.vix ?? {};
+  const iv = _ctxBase?.ivTerm ?? null;
+  const ivDir = _ctxBase?.iv ?? null;   // null이면 IV 방향을 VIX로 대신함
   const cal = _ctxBase?.calendar;
 
   panel.innerHTML = `
@@ -105,7 +120,10 @@ function _render() {
       <span class="jd-title">판단</span>
       <span class="jd-meta">
         데이터 ${_esc(_data?.date ?? '—')}
-        ${v.now != null ? ` · VIX <b>${v.now.toFixed(2)}</b>${v.chg5d != null ? ` <span class="${v.chg5d > 0 ? 'jd-neg' : 'jd-pos'}">${v.chg5d > 0 ? '▲' : '▼'}${Math.abs(v.chg5d * 100).toFixed(1)}% (5일)</span>` : ''}` : ''}
+        ${iv ? ` · SPY IV 30일 <b>${(iv.iv30 * 100).toFixed(1)}%</b>${iv.chg5d != null ? ` <span class="${iv.chg5d > 0 ? 'jd-neg' : 'jd-pos'}">${iv.chg5d > 0 ? '▲' : '▼'}${Math.abs(iv.chg5d * 100).toFixed(1)}% (5일)</span>` : ''}` : ''}
+        ${iv?.iv90 != null ? ` · 90일 <b>${(iv.iv90 * 100).toFixed(1)}%</b>` : ''}
+        ${iv?.ratio != null ? ` · 30/90 <b class="${iv.inverted ? 'jd-neg' : ''}">${iv.ratio.toFixed(2)}</b>${iv.inverted ? ' 역전' : ''}` : ''}
+        ${v.now != null ? ` · <span class="jd-muted">VIX ${v.now.toFixed(2)}${v.chg5d != null ? ` ${v.chg5d > 0 ? '▲' : '▼'}${Math.abs(v.chg5d * 100).toFixed(1)}%` : ''} (참고)</span>` : ''}
         ${cal ? ` · 월간 만기 <b>${cal.opex}</b> · ${cal.window === 'B' ? '지지창' : '약세창'}` : ''}
       </span>
       ${_indexSyms.length > 1 ? `<span class="jd-index-pick">${_indexSyms.map(s =>
@@ -113,6 +131,7 @@ function _render() {
       <button class="jd-btn" id="jd-refresh">↻ 새로고침</button>
     </div>
     ${!_closesOk ? `<div class="jd-note">종가 데이터를 못 불러와 실현변동성(IV − 실현) 조건은 빼고 판단했습니다.</div>` : ''}
+    ${!ivDir ? `<div class="jd-note">SPY IV 이력이 아직 부족해 IV 방향은 VIX 5일 방향으로 대신 봤습니다.</div>` : ''}
 
     ${_subject ? `<button class="jd-back" id="jd-back">← ${_esc(_indexSym ?? '지수')} 화면으로</button>` : ''}
 
@@ -121,7 +140,7 @@ function _render() {
     ${!_subject && idx ? _renderScan(idx) : ''}
 
     <div class="jd-foot">
-      옵션 데이터는 하루 한 번 수집한 3~60일 만기 체인입니다(0~2일 만기 없음). 임계값은 모두 잠정치이고, 판단 틀은 "DexBoard 판단 틀과 예측 채점표" 문서를 따릅니다.
+      옵션 데이터는 하루 한 번 수집한 0~60일 만기 체인입니다. IV 방향과 기간구조는 SPY 30일·90일 IV(앞뒤 두 만기 사이 총분산 보간)로 보고, 90일 IV는 SPY 전체 만기 데이터에서 따로 쌓습니다. VIX는 참고로만 표시합니다. 임계값은 모두 잠정치이고, 판단 틀은 "DexBoard 판단 틀과 예측 채점표" 문서를 따릅니다.
     </div>
   </div>`;
 
@@ -178,7 +197,7 @@ function _renderRegime(m) {
     ${_kv('감마', gexSide, m.gex >= 0 ? 'jd-pos' : 'jd-neg')}
     ${_kv('GEX (1% 움직임당)', _m(m.gex), m.gex >= 0 ? 'jd-pos' : 'jd-neg')}
     ${_kv('감마 크기', `${m.gexSize} (순비율 ${(m.gexNorm * 100).toFixed(0)}%)`)}
-    ${_kv('IV (30일 근처)', m.atmIv != null ? `${(m.atmIv * 100).toFixed(1)}%` : '—')}
+    ${_kv('IV 30일 (만기 보간)', m.atmIv != null ? `${(m.atmIv * 100).toFixed(1)}%` : '—')}
     ${_kv('실현변동성 21일', m.rv != null ? `${(m.rv * 100).toFixed(1)}%` : '—')}
     ${_kv('IV − 실현', m.ivMinusRv != null ? `${m.ivMinusRv >= 0 ? '+' : ''}${(m.ivMinusRv * 100).toFixed(1)}pt` : '—', m.ivMinusRv == null ? '' : m.ivMinusRv >= 0 ? 'jd-pos' : 'jd-neg')}
     ${_kv('콜월 / 풋 OI 피크', `${m.callWall ? _px(m.callWall) : '—'} / ${m.putPeak ? _px(m.putPeak) : '—'}`)}
@@ -308,7 +327,7 @@ function _renderFlows(m) {
   <table class="data-table jd-table jd-gates"><tbody>
     ${c.checks.map(x => `<tr><td>${_esc(x.label)}</td><td>${mark(x.pass)}</td><td class="jd-why">${_esc(x.why ?? '')}</td></tr>`).join('')}
   </tbody></table>
-  <div class="jd-hint">바나 흐름 = 딜러의 바나 노출 × IV 변화. 같은 노출도 IV가 빠지면 되사기(매수), IV가 오르면 매도가 됩니다. 종목도 IV 방향은 VIX 5일 방향으로 대신 봅니다.</div>`;
+  <div class="jd-hint">바나 흐름 = 딜러의 바나 노출 × IV 변화. 같은 노출도 IV가 빠지면 되사기(매수), IV가 오르면 매도가 됩니다. 종목도 IV 방향은 SPY 30일 IV의 5일 방향으로 대신 봅니다(이력이 부족하면 VIX).</div>`;
 }
 
 function _renderStrategy(m) {

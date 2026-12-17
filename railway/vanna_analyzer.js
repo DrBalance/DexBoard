@@ -698,6 +698,55 @@ return { symbol, spot, date, rows, strikeRows };
 }
 
 // ─────────────────────────────────────────────────────────────────
+// SPY 상수 만기 IV (판단 탭 IV 방향·기간구조용)
+// 앞뒤 두 만기 사이에서 총분산(σ²·T)을 선형 보간. frontend/js/judge-engine.js의
+// constantMaturityIv와 같은 계산이다 (Railway가 프런트 파일을 읽지 않아 따로 둔다).
+// ─────────────────────────────────────────────────────────────────
+const IV_TERM_MIN_DTE = 7;
+const IV_TERM_HIST_DAYS = 130;
+
+export function constantMaturityIv(points, targetDays, minDte = IV_TERM_MIN_DTE) {
+  const pts = (points ?? [])
+    .filter(p => p?.atm_iv > 0.05 && p.dte >= minDte)
+    .map(p => ({ d: p.dte, iv: p.atm_iv }))
+    .sort((a, b) => a.d - b.d);
+  if (!pts.length) return null;
+  const first = pts[0], last = pts[pts.length - 1];
+  if (targetDays <= first.d) return first.d <= targetDays * 1.5 ? first.iv : null;
+  if (targetDays >= last.d) return last.d >= targetDays * 0.8 ? last.iv : null;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    if (targetDays < a.d || targetDays > b.d) continue;
+    if (b.d === a.d) return (a.iv + b.iv) / 2;
+    const wa = a.iv ** 2 * a.d, wb = b.iv ** 2 * b.d;
+    const w = wa + (wb - wa) * (targetDays - a.d) / (b.d - a.d);
+    return w > 0 ? Math.sqrt(w / targetDays) : null;
+  }
+  return null;
+}
+
+// expirations: dex:spy의 { [expiry]: { dte, atm_iv, ... } }
+// iv:spy:term = 지금 값, iv:spy:hist = 날짜별 마지막 값 (장중 15분마다 그날 값을 덮어씀)
+async function storeSpyIvTerm(expirations, date, updatedAt) {
+  const points = Object.values(expirations ?? {})
+    .filter(e => e && !Array.isArray(e))
+    .map(e => ({ dte: e.dte, atm_iv: e.atm_iv }));
+  const iv30 = constantMaturityIv(points, 30);
+  const iv90 = constantMaturityIv(points, 90);
+  if (iv30 == null && iv90 == null) return;
+  const r4 = x => (x == null ? null : +x.toFixed(4));
+  const rec = { date, iv30: r4(iv30), iv90: r4(iv90), updated_at: updatedAt };
+  await kvPut('iv:spy:term', rec);
+
+  const prev = await kvGet('iv:spy:hist');
+  const hist = Array.isArray(prev) ? prev.filter(x => x?.date && x.date !== date) : [];
+  hist.push({ date, iv30: rec.iv30, iv90: rec.iv90 });
+  hist.sort((a, b) => (a.date < b.date ? -1 : 1));
+  await kvPut('iv:spy:hist', hist.slice(-IV_TERM_HIST_DAYS));
+  console.log(`[KV] iv:spy:term 저장 -- 30일 ${rec.iv30} · 90일 ${rec.iv90}`);
+}
+
+// ─────────────────────────────────────────────────────────────────
 // Main: calculateAndStore (SPY DEX)
 // 1. 기존 dex:spy KV 유지 (전체 만기)
 // 2. 신규 dex:spy:0dte KV 저장 (0DTE만, oi15m/oiOpen 포함)
@@ -837,6 +886,13 @@ expirations,
 };
 await kvPut('dex:spy', fullPayload);
 console.log(`[KV] dex:spy 저장 완료 -- 만기일 ${Object.keys(expirations).length}개`);
+
+// 판단 탭용 SPY 상수 만기 IV (30일·90일). 실패해도 DEX 저장에는 영향 없음
+try {
+  await storeSpyIvTerm(expirations, todayET, updatedAt);
+} catch (e) {
+  console.warn('[KV] iv:spy:term 저장 실패 (계속 진행):', e.message);
+}
 
 // 6. 0DTE strikes 추출 (nextTradingDate 기준)
 const zeroStrikes = expirations[nextTradingDate]?.strikes ?? [];

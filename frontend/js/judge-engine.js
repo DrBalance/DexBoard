@@ -28,13 +28,19 @@ export const JUDGE_THRESHOLDS = {
   bandMinPct:     0.005,  // 중립대 최소 반폭 0.5%
   gexStrong:      0.30,   // |GEX 순비율| ≥ 0.30 강, ≥ 0.10 보통, 미만 약
   gexMid:         0.10,
-  vixCalmChg:     0.03,   // 압축 조건: VIX 5일 변화 ≤ +3% (하락 또는 횡보)
-  revertDrop:     0.15,   // 되돌림: VIX가 5일 고점보다 15% 넘게 내려옴
+  // IV 방향은 SPY 30일 IV(만기 보간)의 5일 변화로 본다. 이력이 부족하면 VIX로 대신한다.
+  vixCalmChg:     0.03,   // 압축 조건: IV 5일 변화 ≤ +3% (하락 또는 횡보)
+  revertDrop:     0.15,   // 되돌림: IV가 5일 고점보다 15% 넘게 내려옴
   revertSpike:    0.20,   // 되돌림: 그 5일 고점이 5일 저점보다 20% 넘게 높았음 (급등이 있었음)
+  cmMinDte:       7,      // 상수 만기 IV 보간에 쓰는 최소 만기 (그보다 짧은 만기는 IV가 튐)
+  termInvert:     1.0,    // 기간구조 30일 IV ÷ 90일 IV > 1 = 역전 (VIX 기간구조 역전의 대용)
+  ivRangeMinDays: 15,     // 관문1 '최근 범위 고점' 판정에 필요한 최소 이력 일수
+  gateIvHighPos:  0.70,   // 관문1: 최근 5일 IV 고점이 이력 범위의 상위 30% 안
+  gateIvTurn:     0.05,   // 관문1: 그 고점보다 5% 넘게 내려옴 (꺾임)
   windowBDays:    14,     // 지지창 = 월간 만기 전 14일 (Radar와 같음)
   // 바나 관문
-  gateVixMove:    0.10,   // 관문1: VIX 5일 변화 ±10% 이상
-  gateVixHigh:    20,     // 관문1: VIX 20 이상에서 5일 고점 대비 꺾임
+  gateVixMove:    0.10,   // 관문1: IV 5일 변화 ±10% 이상
+  gateVixHigh:    20,     // 관문1: (VIX로 대신할 때만) VIX 20 이상에서 5일 고점 대비 꺾임
   gateEventDays:  3,      // 관문1: FOMC·CPI 앞뒤 3일
   ivShockRel:     0.10,   // 관문2: 예상 IV 변화 = ATM IV의 10% (VIX 20 → 2pt)
   gateFlowRatio:  0.5,    // 관문2: 바나 흐름 ≥ 감마 흐름 × 0.5
@@ -291,6 +297,89 @@ export function vixInfo(vixNow, hist = []) {
   };
 }
 
+// ─── SPY 상수 만기 IV (30일·90일) ─────────────────────────────────
+// points: [{ dte, atm_iv }]. 앞뒤 두 만기 사이에서 총분산(σ²·T)을 선형 보간해
+// targetDays 만기의 IV를 만든다. 범위 밖이면 가까운 만기가 충분히 가까울 때만 그 값을 쓴다.
+export function constantMaturityIv(points, targetDays, minDte = JUDGE_THRESHOLDS.cmMinDte) {
+  const pts = (points ?? [])
+    .filter(p => p?.atm_iv > 0.05 && p.dte >= minDte)
+    .map(p => ({ d: p.dte, iv: p.atm_iv }))
+    .sort((a, b) => a.d - b.d);
+  if (!pts.length) return null;
+  const first = pts[0], last = pts[pts.length - 1];
+  if (targetDays <= first.d) return first.d <= targetDays * 1.5 ? first.iv : null;
+  if (targetDays >= last.d) return last.d >= targetDays * 0.8 ? last.iv : null;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    if (targetDays < a.d || targetDays > b.d) continue;
+    if (b.d === a.d) return (a.iv + b.iv) / 2;
+    const wa = a.iv ** 2 * a.d, wb = b.iv ** 2 * b.d;
+    const w = wa + (wb - wa) * (targetDays - a.d) / (b.d - a.d);
+    return w > 0 ? Math.sqrt(w / targetDays) : null;
+  }
+  return null;
+}
+
+// 시장 IV 요약 (판단의 IV 방향 기준)
+//   termNow:  { date, iv30, iv90 }  dex:spy 전체 만기에서 만든 지금 값 (90일까지 있음)
+//   termHist: [{ date, iv30, iv90 }] 같은 출처의 일별 이력
+//   scrNow30: 스크리너 체인(60일까지)에서 만든 지금 30일 IV
+//   scrHist:  [{ date, iv30 }] 스크리너 이력 (dex 이력이 쌓이기 전 30일 방향용)
+// 반환 필드는 vixInfo와 같은 이름(now, chg5d, max5, min5)을 써서 판단 로직이 그대로 읽는다.
+export function marketIvInfo({ termNow = null, termHist = [], scrNow30 = null, scrHist = [], today = null } = {}) {
+  const T = JUDGE_THRESHOLDS;
+  const series = (arr, k, now, nowDate) => {
+    const out = (arr ?? []).filter(x => x?.[k] > 0 && x.date && (!nowDate || x.date < nowDate))
+      .sort((a, b) => (a.date < b.date ? -1 : 1));
+    // 오늘 수집 전이면 마지막 이력이 지금 값과 같다 → 겹치지 않게 뺀다
+    while (out.length && now != null && Math.abs(out[out.length - 1][k] - now) < 1e-9) out.pop();
+    return out.map(x => x[k]);
+  };
+  const tNow30 = termNow?.iv30 > 0 ? termNow.iv30 : null;
+  const tNow90 = termNow?.iv90 > 0 ? termNow.iv90 : null;
+  const tDate = termNow?.date ?? today;
+  const h30dex = series(termHist, 'iv30', tNow30, tDate);
+
+  // 30일 방향: 같은 출처 이력끼리 비교 (dex 이력 5일 이상이면 dex, 아니면 스크리너)
+  let now30 = null, s30 = [], src30 = null;
+  if (tNow30 != null && h30dex.length >= 5) { now30 = tNow30; s30 = h30dex; src30 = 'dex'; }
+  else if (scrNow30 > 0) { now30 = scrNow30; s30 = series(scrHist, 'iv30', scrNow30, today); src30 = 'screener'; }
+  else if (tNow30 != null) { now30 = tNow30; s30 = h30dex; src30 = 'dex'; }
+  if (now30 == null) return null;
+
+  const chg5d = s30.length >= 3 ? now30 / s30[Math.max(0, s30.length - 5)] - 1 : null;
+  const last5 = [...s30.slice(-5), now30];
+
+  const ratio = (tNow30 != null && tNow90 != null) ? tNow30 / tNow90 : null;
+  const h90 = series(termHist, 'iv90', tNow90, tDate);
+
+  // 관문1 '최근 범위 고점에서 꺾임': 90일 IV 이력이 쌓였으면 90일, 아니면 30일로 본다
+  const useNinety = tNow90 != null && h90.length >= T.ivRangeMinDays;
+  const rs = useNinety ? [...h90, tNow90] : [...s30, now30];
+  let highTurn = null, rangePos = null;
+  if (rs.length >= T.ivRangeMinDays + 1) {
+    const lo = Math.min(...rs), hi = Math.max(...rs);
+    const nowV = rs[rs.length - 1];
+    const recentMax = Math.max(...rs.slice(-6));
+    rangePos = hi > lo ? (recentMax - lo) / (hi - lo) : null;
+    highTurn = rangePos != null && rangePos >= T.gateIvHighPos && nowV <= recentMax * (1 - T.gateIvTurn);
+  }
+
+  return {
+    source: 'SPY', src30,
+    now: now30, chg5d, max5: Math.max(...last5), min5: Math.min(...last5),
+    iv30: now30, iv90: tNow90, ratio,
+    inverted: ratio == null ? null : ratio > T.termInvert,
+    highTurn, highTurnBy: useNinety ? '90일' : '30일', rangePos,
+    histDays: s30.length,
+  };
+}
+
+// 판단 로직이 읽는 IV 이름표
+export function ivLabel(v) {
+  return v?.source === 'SPY' ? 'SPY 30일 IV' : 'VIX';
+}
+
 export function eventsNear(today, days = JUDGE_THRESHOLDS.gateEventDays, events = EVENTS) {
   const t = Date.parse(today + 'T12:00:00Z');
   return events.filter(e => ['FOMC', 'CPI'].includes(e.kind))
@@ -310,7 +399,7 @@ export function analyze(t, ctx, { withTerm = false } = {}) {
   const ex = exposures(S, legs);
   const fl = findFlip(S, legs);
   const ref = refExpiry(t.expiries, 30, ctx.nowMs);
-  const atmIv = ref?.atm_iv ?? null;
+  const atmIv = constantMaturityIv(t.expiries, 30) ?? ref?.atm_iv ?? null;   // 30일 만기 보간 IV
   const dailyMovePct = atmIv ? atmIv / Math.sqrt(252) : null;           // 하루 1σ (소수)
   const bandPct = Math.max(T.bandMinPct, (dailyMovePct ?? 0.01) * T.bandSigma);
   const flip = fl.flip;
@@ -378,16 +467,23 @@ export function analyze(t, ctx, { withTerm = false } = {}) {
 // ─── 바나 관문 4개 ────────────────────────────────────────────────
 export function vannaGates(m, ctx) {
   const T = JUDGE_THRESHOLDS;
-  const v = ctx.vix ?? {};
+  const v = ctx.iv ?? ctx.vix ?? {};
+  const term = ctx.ivTerm ?? (v.source === 'SPY' ? v : null);
   const ev = ctx.today ? eventsNear(ctx.today) : [];
+  const lab = ivLabel(v);
 
-  // 1. IV가 움직일 이유
+  // 1. IV가 움직일 이유: IV 5일 크게 움직임 · 최근 범위 고점에서 꺾임 · 기간구조 역전 · 일정
   const bigMove = v.chg5d != null && Math.abs(v.chg5d) >= T.gateVixMove;
-  const highTurn = v.now != null && v.max5 != null && v.max5 >= T.gateVixHigh && v.now <= v.max5 * 0.9;
-  const g1 = (v.chg5d == null && !ev.length) ? null : (bigMove || highTurn || ev.length > 0);
+  const highTurn = v.source === 'SPY'
+    ? v.highTurn === true
+    : (v.now != null && v.max5 != null && v.max5 >= T.gateVixHigh && v.now <= v.max5 * 0.9);
+  const inverted = term?.inverted === true;
+  const g1 = (v.chg5d == null && !ev.length && term?.inverted == null) ? null
+    : (bigMove || highTurn || inverted || ev.length > 0);
   const g1why = [
-    v.chg5d != null ? `VIX 5일 ${(v.chg5d * 100).toFixed(1)}%` : 'VIX 이력 없음',
-    highTurn ? '고점에서 꺾임' : null,
+    v.chg5d != null ? `${lab} 5일 ${(v.chg5d * 100).toFixed(1)}%` : `${lab} 이력 없음`,
+    highTurn ? (v.source === 'SPY' ? `${v.highTurnBy} IV가 최근 범위 고점에서 꺾임` : '고점에서 꺾임') : null,
+    term?.ratio != null ? `기간구조 30/90 ${term.ratio.toFixed(2)}${inverted ? ' (역전)' : ''}` : null,
     ev.length ? ev.map(e => `${e.label} ${e.date.slice(5)}`).join(', ') : null,
   ].filter(Boolean).join(' · ');
 
@@ -415,7 +511,7 @@ export function vannaGates(m, ctx) {
     { key: 'skew',      label: '줄어들 IV가 쌓여 있음', pass: g4, why: g4why },
   ];
   const passed = list.filter(g => g.pass === true).length;
-  // 방향: VIX 5일 방향으로 IV 방향을 짐작 (종목도 시장 IV 방향을 따름)
+  // 방향: SPY 30일 IV(없으면 VIX)의 5일 방향으로 IV 방향을 짐작 (종목도 시장 IV 방향을 따름)
   const ivDir = v.chg5d == null ? 0 : v.chg5d > 0.02 ? 1 : v.chg5d < -0.02 ? -1 : 0;
   // vanna1 = IV 하락 때 딜러 매수. IV가 오르면 반대
   const flowDir = ivDir === 0 ? 0 : Math.sign(m.vanna1) * (ivDir < 0 ? 1 : -1);
@@ -426,7 +522,7 @@ export function vannaGates(m, ctx) {
 export function charmGate(m, ctx) {
   const T = JUDGE_THRESHOLDS;
   const win = ctx.calendar?.window ?? null;
-  const v = ctx.vix ?? {};
+  const v = ctx.iv ?? ctx.vix ?? {};
   const ivNotRising = v.chg5d == null ? null : v.chg5d <= T.vixCalmChg;
   const ratio = (m.gammaFlow && m.charm1d != null) ? Math.abs(m.charm1d) / m.gammaFlow : null;
   const sizable = ratio == null ? null : ratio >= T.charmFlowRatio;
@@ -448,7 +544,9 @@ export const REGIME_LABEL = {
 
 export function regime(m, ctx) {
   const T = JUDGE_THRESHOLDS;
-  const v = ctx.vix ?? {};
+  const v = ctx.iv ?? ctx.vix ?? {};
+  const term = ctx.ivTerm ?? (v.source === 'SPY' ? v : null);
+  const lab = ivLabel(v);
   const win = ctx.calendar?.window ?? null;
   const reasons = [];
   const pos = m.position;
@@ -461,19 +559,20 @@ export function regime(m, ctx) {
   reasons.push(`GEX ${m.gex >= 0 ? '양수' : '음수'} (${m.gexSize})`);
   const rvHigh = m.ivMinusRv != null && m.ivMinusRv < 0;
   if (m.ivMinusRv != null) reasons.push(rvHigh ? '실현변동성이 IV보다 높음' : 'IV가 실현변동성보다 높음');
-  if (v.chg5d != null) reasons.push(`VIX 5일 ${v.chg5d >= 0 ? '+' : ''}${(v.chg5d * 100).toFixed(1)}%`);
+  if (v.chg5d != null) reasons.push(`${lab} 5일 ${v.chg5d >= 0 ? '+' : ''}${(v.chg5d * 100).toFixed(1)}%`);
+  if (term?.ratio != null) reasons.push(`기간구조 30/90 ${term.ratio.toFixed(2)} (${term.inverted ? '역전' : '정상'})`);
 
-  // 되돌림: VIX 급등 뒤 꺾임 + 플립 재탈환(아래가 아님)
+  // 되돌림: IV 급등 뒤 꺾임 + 플립 재탈환(아래가 아님)
   const spiked = v.max5 != null && v.min5 != null && v.max5 >= v.min5 * (1 + T.revertSpike);
   const falling = v.now != null && v.max5 != null && v.now <= v.max5 * (1 - T.revertDrop);
   if (spiked && falling && pos !== 'below') {
-    return out('revert', ['VIX 급등 뒤 고점에서 내려옴', ...reasons]);
+    return out('revert', [`${lab} 급등 뒤 고점에서 내려옴`, ...reasons]);
   }
   // 확대: 플립 아래 + 음감마, 또는 플립 위가 아닌데 실현변동성 > IV
   if ((pos === 'below' && m.gex < 0) || (pos !== 'above' && rvHigh && (v.chg5d ?? 0) > 0)) {
     return out('expand', reasons);
   }
-  // 압축: 플립 위 + 양감마 + VIX 조용 + IV ≥ 실현변동성 + 지지창
+  // 압축: 플립 위 + 양감마 + IV 조용 + IV ≥ 실현변동성 + 지지창
   const calm = v.chg5d == null || v.chg5d <= T.vixCalmChg;
   if (pos === 'above' && m.gex > 0 && calm && !rvHigh && win === 'B') {
     return out('compress', reasons);
@@ -483,7 +582,7 @@ export function regime(m, ctx) {
   if (pos === 'band') why.push('중립대 안');
   if (win === 'A') why.push('월간 만기 뒤 약세창');
   if (rvHigh && pos === 'above') why.push('플립 위지만 실현변동성이 IV보다 높아 압축으로 보지 않음');
-  if (!calm) why.push('VIX가 오르는 중');
+  if (!calm) why.push(`${lab}가 오르는 중`);
   if (pos === 'below' && m.gex >= 0) why.push('플립 아래지만 GEX가 아직 양수');
   return out('release', [...why, ...reasons]);
 
@@ -566,10 +665,13 @@ export function scanScore(m, strategyKey, indexRegimeKey) {
   return { score, fit, conflict, why };
 }
 
-export function makeContext({ nowMs, today, vixNow, vixHist }) {
+// ivTerm: marketIvInfo 결과. 5일 변화가 계산되면 IV 방향 기준으로 쓰고, 아니면 VIX로 대신한다.
+export function makeContext({ nowMs, today, vixNow, vixHist, ivTerm = null }) {
   return {
     nowMs, today,
     calendar: opexCalendar(today),
     vix: vixInfo(vixNow, vixHist),
+    ivTerm,
+    iv: ivTerm?.chg5d != null ? ivTerm : null,
   };
 }
