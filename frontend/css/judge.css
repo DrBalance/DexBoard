@@ -70,3 +70,6 @@
 .jd-rest { margin-top: 10px; font-size: 12px; color: var(--text2); }
 .jd-rest-list { margin-top: 6px; }
 .jd-vs { font-size: 13px; color: var(--text1); }
+
+/* 조회 탭 안에 넣은 판단 화면 */
+.jd-embed { padding: 0; }

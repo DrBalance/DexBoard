@@ -12,6 +12,7 @@
 
 import { fetchOptionChain } from './option-chain.js';
 import { calcGreeks, parseOption, calcFlipStrike, classifyExpiry } from './vanna_analyzer.js';
+import { fetchChartData } from './chart-api.js';
 
 export const LOOKUP_MAX_DTE    = 120;   // Market 탭 그림은 최대 90일까지 본다
 export const LOOKUP_STRIKE_PCT = 0.30;  // 현재가 ±30% 행사가만
@@ -54,10 +55,11 @@ export function buildExpirations(options, spot, {
       strike, dte, expiry,
       callOI: 0, putOI: 0, callVolume: 0, putVolume: 0,
       iv: 0, ivCount: 0,
+      callOpen: 0, putOpen: 0, callIv: 0, callIvN: 0, putIv: 0, putIvN: 0,
     });
     const oiEff = oi > 0 ? oi : vol;
-    if (type === 'C') { s.callOI += oiEff; s.callVolume += vol; }
-    else              { s.putOI  += oiEff; s.putVolume  += vol; }
+    if (type === 'C') { s.callOI += oiEff; s.callVolume += vol; s.callOpen += oi; s.callIv += o.iv; s.callIvN++; }
+    else              { s.putOI  += oiEff; s.putVolume  += vol; s.putOpen  += oi; s.putIv  += o.iv; s.putIvN++;  }
     s.iv += o.iv; s.ivCount++;
   }
 
@@ -76,6 +78,10 @@ export function buildExpirations(options, spot, {
       strikes.push({
         strike, expiry, callOI, putOI, callVolume, putVolume,
         avg_iv: +iv.toFixed(4),
+        // 판단 화면용: 실제 미결제약정(거래량 대체 없음)과 콜·풋 IV 따로
+        call_oi: s.callOpen, put_oi: s.putOpen,
+        call_iv: s.callIvN ? +(s.callIv / s.callIvN).toFixed(4) : null,
+        put_iv:  s.putIvN  ? +(s.putIv  / s.putIvN).toFixed(4)  : null,
         dex:   (greeks.delta * callOI * 100 - greeks.delta * putOI * 100) / 1e6,
         gex:   netOI * greeks.gamma * 100 * spot / 1e6,
         vanna: greeks.vanna * netOI * 100 * spot / 1e6,
@@ -122,7 +128,14 @@ export function buildExpirations(options, spot, {
  * 종목 하나를 조회해 조회 탭 응답을 만든다.
  * 실패는 { ok:false, status, reason, error } 로 돌려준다 (throw 하지 않음).
  */
-export async function lookupSymbolDex(rawSymbol, { fetchChain = fetchOptionChain } = {}) {
+// 일별 종가 (판단 화면의 21일 실현변동성용). 실패하면 null — 조회 자체는 막지 않는다.
+export const LOOKUP_CLOSE_DAYS = 45;
+async function defaultFetchCloses(symbol) {
+  const d = await fetchChartData(symbol, 'D');
+  return (d?.candles ?? []).map(c => ({ date: c.time, close: c.close }));
+}
+
+export async function lookupSymbolDex(rawSymbol, { fetchChain = fetchOptionChain, fetchCloses = defaultFetchCloses } = {}) {
   const symbol = normalizeLookupSymbol(rawSymbol);
   if (!symbol) {
     return { ok: false, status: 400, reason: 'bad_symbol', error: '티커 형식이 올바르지 않습니다' };
@@ -149,6 +162,14 @@ export async function lookupSymbolDex(rawSymbol, { fetchChain = fetchOptionChain
   }
 
   const expirations = buildExpirations(options, spot);
+  let closes = null;
+  if (Object.keys(expirations).length && fetchCloses) {
+    try {
+      const rows = (await fetchCloses(symbol)) ?? [];
+      closes = rows.filter(r => r?.close > 0 && r.date).slice(-LOOKUP_CLOSE_DAYS);
+      if (!closes.length) closes = null;
+    } catch { closes = null; }
+  }
   if (!Object.keys(expirations).length) {
     return { ok: false, status: 404, reason: 'no_options', symbol,
       error: `${symbol} 미결제약정이 있는 ${LOOKUP_MAX_DTE}일 이내 옵션이 없습니다` };
@@ -165,5 +186,6 @@ export async function lookupSymbolDex(rawSymbol, { fetchChain = fetchOptionChain
     max_dte:         LOOKUP_MAX_DTE,
     strike_pct:      LOOKUP_STRIKE_PCT,
     expirations,
+    closes,
   };
 }
