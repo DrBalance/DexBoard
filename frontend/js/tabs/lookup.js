@@ -1,0 +1,211 @@
+/**
+ * lookup.js — 조회 탭: 아무 종목이나 Market 탭과 같은 옵션 분석으로 보기
+ *
+ * 화면과 계산은 market.js의 createMarketView를 그대로 쓰고(id 접두어 lk-),
+ * 데이터만 /api/lookup/dex/:symbol (Railway 계산 + Worker KV 10분 캐시)에서 받는다.
+ * 자동 갱신은 하지 않는다 — 공급자 호출(크레딧)이 늘지 않게 '새로 받기' 버튼으로만.
+ */
+
+import { CF_API } from '../config.js';
+import { createMarketView } from './market.js';
+
+const SYMBOL_RE = /^[A-Z][A-Z0-9]{0,5}([.\-][A-Z])?$/;
+const LAST_KEY  = 'dexboard:lookup:last';
+
+let _view = null;
+let _busy = false;
+
+export function normalizeSymbol(raw) {
+  const s = String(raw ?? '').trim().toUpperCase();
+  return SYMBOL_RE.test(s) ? s : null;
+}
+
+// 가장 가까운 만기(7일 이상)의 ATM IV
+export function nearAtmIv(expirations) {
+  const rows = Object.entries(expirations ?? {})
+    .map(([exp, e]) => ({ exp, dte: e?.dte, iv: e?.atm_iv }))
+    .filter(r => r.dte >= 7 && r.iv > 0)
+    .sort((a, b) => a.dte - b.dte);
+  return rows[0]?.iv ?? null;
+}
+
+export function nearestExpiry(expirations) {
+  return Object.keys(expirations ?? {}).sort()[0] ?? null;
+}
+
+function _fmtEt(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (isNaN(d)) return null;
+  return d.toLocaleString('ko-KR', {
+    timeZone: 'America/New_York', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  }) + ' ET';
+}
+
+export function describeFreshness(body) {
+  const parts = [];
+  const dataAt = _fmtEt(body.data_updated_at);
+  if (dataAt) parts.push(`시세 ${dataAt}`);
+  if (body.cached && body.age_sec != null) {
+    const m = Math.round(body.age_sec / 60);
+    parts.push(m < 1 ? '방금 계산' : `${m}분 전 계산`);
+  } else {
+    parts.push('방금 계산');
+  }
+  if (body.stale) parts.push('새로 받기 실패 → 이전 결과');
+  return parts.join(' · ');
+}
+
+async function _fetchLookup(symbol, { refresh = false } = {}) {
+  const url = `${CF_API}/api/lookup/dex/${encodeURIComponent(symbol)}${refresh ? '?refresh=1' : ''}`;
+  let res, body;
+  try {
+    res  = await fetch(url, { signal: AbortSignal.timeout(75_000) });
+    body = await res.json().catch(() => null);
+  } catch (e) {
+    return { error: `서버 연결 실패: ${e.message}` };
+  }
+  if (!body?.expirations) {
+    return { error: body?.error ?? `조회 실패 (HTTP ${res.status})`, reason: body?.reason };
+  }
+  const iv = nearAtmIv(body.expirations);
+  return {
+    data:       { expirations: body.expirations, updated_at: body.updated_at },
+    spot:       body.spot,
+    secondText: iv ? `${(iv * 100).toFixed(1)}%` : '--',
+    tsText:     describeFreshness(body),
+    body,
+  };
+}
+
+// ── 공개 API ──────────────────────────────────────────────
+export function initLookup() {
+  let lastBody = null;
+
+  _view = createMarketView({
+    prefix:        'lk',
+    tsId:          'lookup-ts',
+    symbolToggleId: null,
+    defaultSymbol: null,
+    pollMs:        0,
+    termMode:      'stock',
+    nearWindow:    (spot) => spot * 0.03,                       // SPY 20pt ≈ 3%
+    levelTol:      (spot) => ({ wall: spot * 0.003, flip: spot * 0.0015 }),
+    shortLabel:    '최근월물',
+    shortExpiry:   (expirations) => nearestExpiry(expirations),
+    async fetchData(symbol, opts) {
+      const r = await _fetchLookup(symbol, opts);
+      lastBody = r.body ?? null;
+      return r;
+    },
+    onError: (msg) => _setStatus(msg, 'error'),
+  });
+  _view.init();
+
+  const input = _el('lk-input');
+  const go    = () => _lookup(input.value);
+  _el('lk-go-btn')?.addEventListener('click', go);
+  input?.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  input?.addEventListener('input', _debounce(() => _suggest(input.value), 250));
+  _el('lk-refresh-btn')?.addEventListener('click', () => {
+    const sym = _view.getSymbol();
+    if (sym) _lookup(sym, { refresh: true });
+  });
+
+  _loadRecent();
+
+  // 마지막으로 본 종목을 다시 열기 (캐시가 있으면 크레딧 없이 바로 뜸)
+  let last = null;
+  try { last = localStorage.getItem(LAST_KEY); } catch (_) {}
+  if (normalizeSymbol(last)) { input.value = last; _lookup(last); }
+
+  // 결과 직후 처리 (stale 안내)
+  _afterLoad = (sym) => {
+    if (lastBody?.stale && lastBody.refresh_error?.error) {
+      _setStatus(`${sym}: 새로 받지 못해 이전 결과를 보여 드립니다 — ${lastBody.refresh_error.error}`, 'warn');
+    }
+  };
+}
+
+export function refreshLookup() {
+  // 탭 재방문 때는 다시 부르지 않음 (크레딧 절약). 필요하면 '새로 받기'.
+}
+
+let _afterLoad = () => {};
+
+async function _lookup(raw, opts = {}) {
+  const sym = normalizeSymbol(raw);
+  if (!sym) { _setStatus('티커 형식을 확인해 주세요 (예: NVDA, BRK.B)', 'error'); return; }
+  if (_busy) return;
+  _busy = true;
+  _el('lk-go-btn').disabled = true;
+  _el('lk-refresh-btn').disabled = true;
+  _el('lk-input').value = sym;
+  _setStatus(`${sym} 옵션체인 받는 중… (처음 조회는 10~30초 걸릴 수 있어요)`);
+
+  const result = await _view.load(sym, opts);
+  _busy = false;
+  _el('lk-go-btn').disabled = false;
+
+  if (result === true) {
+    _el('lk-body').style.display = '';
+    _el('lk-sym-label').textContent = sym;
+    _el('lk-term-title').textContent = sym;
+    _el('lk-refresh-btn').disabled = false;
+    _setStatus('');
+    _afterLoad(sym);
+    try { localStorage.setItem(LAST_KEY, sym); } catch (_) {}
+    _loadRecent();
+  } else if (result !== false) {
+    // 실패: 이전 종목 화면이 남아 있으면 숨겨서 헷갈리지 않게
+    _el('lk-body').style.display = 'none';
+    _el('lookup-ts').textContent = '—';
+  }
+}
+
+function _setStatus(msg, kind = 'info') {
+  const el = _el('lk-status');
+  if (!el) return;
+  el.textContent = msg;
+  el.style.color = kind === 'error' ? 'var(--red)' : kind === 'warn' ? 'var(--amber)' : 'var(--text3)';
+  el.style.display = msg ? '' : 'none';
+}
+
+async function _loadRecent() {
+  const box = _el('lk-recent');
+  if (!box) return;
+  try {
+    const res  = await fetch(`${CF_API}/api/lookup/recent`);
+    const data = res.ok ? await res.json() : null;
+    const list = (data?.symbols ?? []).map(x => x.symbol).filter(normalizeSymbol);
+    box.innerHTML = list.length
+      ? '<span style="font-size:11px;color:var(--text3);align-self:center">최근</span>' +
+        list.map(s => `<button class="toggle-btn lk-recent-btn" data-sym="${s}"
+          style="font-family:var(--mono);font-size:11px;padding:2px 8px">${s}</button>`).join('')
+      : '';
+    box.querySelectorAll('.lk-recent-btn').forEach(b =>
+      b.addEventListener('click', () => _lookup(b.dataset.sym)));
+  } catch (_) { /* 최근 목록은 없어도 됨 */ }
+}
+
+async function _suggest(q) {
+  q = q.trim().toUpperCase();
+  const dl = _el('lk-suggest');
+  if (!dl || q.length < 1) return;
+  try {
+    const res  = await fetch(`${CF_API}/api/symbols?q=${encodeURIComponent(q)}`);
+    const data = res.ok ? await res.json() : null;
+    dl.innerHTML = (data?.symbols ?? []).slice(0, 8).map(s => {
+      const sym  = String(s.symbol ?? '').replace(/[<>"&]/g, '');
+      const name = String(s.name ?? '').replace(/[<>"&]/g, '');
+      return `<option value="${sym}">${name}</option>`;
+    }).join('');
+  } catch (_) { /* 자동완성 실패는 무시 */ }
+}
+
+function _debounce(fn, ms) {
+  let t = null;
+  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+}
+
+function _el(id) { return document.getElementById(id); }
