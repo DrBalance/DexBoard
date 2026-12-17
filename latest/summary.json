@@ -1,10 +1,10 @@
 {
-  "generated_at": "2026-12-17T06:13:19.185Z",
+  "generated_at": "2026-12-17T09:44:57.913Z",
   "worker": "https://drbalance-dex.weoncheonlee.workers.dev",
   "days": 90,
-  "symbols": 553,
-  "rows": 20999,
-  "date_min": "2026-09-18",
+  "symbols": 4,
+  "rows": 88,
+  "date_min": "2026-09-21",
   "date_max": "2026-12-16",
   "failed": []
 }
