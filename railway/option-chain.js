@@ -189,6 +189,12 @@ async function fetchMarketdata(symbol) {
       return out;
     }
 
+    // cached 모드에서 캐시에 없는 종목: 204, 크레딧 차감 없음.
+    // live로 다시 부르면 계약 수만큼 크레딧이 들어서 자동으로 넘어가지 않는다.
+    if (res.status === 204) {
+      return { data: { current_price: null, options: [] }, _meta: { provider: 'marketdata', noData: true, notCached: true } };
+    }
+
     // 데이터 없음
     if (res.status === 404) {
       return { data: { current_price: null, options: [] }, _meta: { provider: 'marketdata', noData: true } };

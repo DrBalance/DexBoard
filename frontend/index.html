@@ -23,6 +23,7 @@
     <nav>
       <button class="tab-btn active" data-tab="live">DEX Live</button>
       <button class="tab-btn" data-tab="market">Market</button>
+      <button class="tab-btn" data-tab="lookup">조회</button>
       <button class="tab-btn" data-tab="structure">Structure</button>
       <button class="tab-btn" data-tab="screener">Screener</button>
       <button class="tab-btn" data-tab="chart">Chart</button>
@@ -383,6 +384,184 @@
       </div>
 
     </div><!-- /tab-market -->
+
+    <!-- ══ 조회 탭 (일반 종목 옵션 분석) — Market 탭과 같은 화면, id 접두어 lk- ══ -->
+    <div class="tab-panel" id="tab-lookup">
+
+      <!-- 종목 검색 -->
+      <div class="card" style="margin-bottom:10px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px">
+          <input id="lk-input" list="lk-suggest" placeholder="티커 입력 (예: NVDA, TSLA, BRK.B)"
+            autocomplete="off" spellcheck="false" maxlength="10"
+            style="width:220px;font-family:var(--mono);font-size:13px;text-transform:uppercase;
+                   background:var(--bg3);border:1px solid var(--border);border-radius:6px;
+                   color:var(--text1);padding:6px 10px">
+          <datalist id="lk-suggest"></datalist>
+          <button class="btn" id="lk-go-btn" style="padding:5px 16px;font-size:12px">조회</button>
+          <button class="toggle-btn" id="lk-refresh-btn" disabled title="1분 지난 결과만 새로 받습니다">새로 받기</button>
+          <span class="ts" id="lookup-ts">—</span>
+        </div>
+        <div id="lk-recent" style="padding:0 14px 8px;display:flex;flex-wrap:wrap;gap:6px"></div>
+        <div id="lk-status" style="padding:0 14px 10px;font-size:12px;color:var(--text3)">
+          티커를 입력하면 SPY Market 탭과 같은 옵션 분석(DEX·GEX·Vanna·Charm)을 보여 드립니다.
+          만기 120일·현재가 ±30% 행사가까지 계산하고, 같은 종목은 10분 동안 저장된 결과를 씁니다.
+        </div>
+      </div>
+
+      <div id="lk-body" style="display:none">
+
+      <!-- 메트릭 카드 -->
+      <div class="metrics">
+        <div class="metric">
+          <div class="metric-label" id="lk-sym-label">종목</div>
+          <div class="metric-value" id="lk-spy">—</div>
+          <div class="metric-sub">current price</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">ATM IV</div>
+          <div class="metric-value" id="lk-vix">—</div>
+          <div class="metric-sub">가까운 만기 (7일 이상)</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">Total DEX</div>
+          <div class="metric-value" id="lk-dex">—</div>
+          <div class="metric-sub">선택만기 합산</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">Call Wall</div>
+          <div class="metric-value" id="lk-call-wall" style="color:var(--green)">—</div>
+          <div class="metric-sub">선택만기 기준</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">Put Wall</div>
+          <div class="metric-value" id="lk-put-wall" style="color:var(--red)">—</div>
+          <div class="metric-sub">선택만기 기준</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">Flip Zone</div>
+          <div class="metric-value" id="lk-flip" style="color:var(--amber)">—</div>
+          <div class="metric-sub">DEX zero cross</div>
+        </div>
+      </div>
+
+      <!-- 만기 선택 패널 -->
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">만기 선택 — <span id="lk-chart-title">—</span></span>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button class="toggle-btn" id="lk-select-all-btn">전체선택</button>
+            <button class="toggle-btn" id="lk-deselect-btn">전체해제</button>
+            <button class="toggle-btn" id="lk-reset-btn">기본값</button>
+            <button class="btn" id="lk-apply-btn" style="padding:4px 14px;font-size:12px">Apply</button>
+          </div>
+        </div>
+        <div id="lk-expiry-panel"
+          style="padding:10px 16px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:2px">
+          <div class="loading"><div class="spinner"></div>Loading…</div>
+        </div>
+      </div>
+
+      <!-- 만기별 Strike 히트맵 (DEX/GEX/Vanna/Charm) -->
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">만기별 Strike Heatmap</span>
+          <span id="lk-ehm-flip"
+            style="font-family:var(--mono);font-size:11px;color:var(--amber)"></span>
+        </div>
+        <!-- 만기 선택 버튼 -->
+        <div id="lk-ehm-btn-group"
+          style="padding:8px 14px 4px;display:flex;flex-wrap:wrap;gap:6px">
+          <div class="loading"><div class="spinner"></div>Loading…</div>
+        </div>
+        <!-- heatmap.js renderHeatmap 출력 영역 (id: mk-expiry-heatmap) -->
+        <!-- live.js의 heatmap-canvas와 다른 id 사용 → 충돌 없음 -->
+        <div id="lk-expiry-heatmap" style="padding:4px 14px 12px"></div>
+      </div>
+
+      <!-- 멀티행 히트맵 + 차트 카드 -->
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">DEX Heatmap + Chart</span>
+          <div class="heatmap-legend">
+            <span><span class="swatch" style="background:var(--green)"></span> Call DEX</span>
+            <span><span class="swatch" style="background:var(--red)"></span> Put DEX</span>
+          </div>
+        </div>
+
+        <!-- 히트맵 (Canvas) -->
+        <div style="overflow-x:auto;border-bottom:1px solid var(--border);padding:8px 14px">
+          <div id="lk-heatmap-canvas"></div>
+        </div>
+
+
+      </div>
+
+      <!-- 합산 데이터 EM 차트 -->
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">만기별 EM 분포</span>
+          <span style="font-size:11px;color:var(--text3)">선택만기 합산 · Expected Move</span>
+        </div>
+        <div id="lk-expiry-em" style="padding:12px 16px">
+          <div class="loading"><div class="spinner"></div>Loading…</div>
+        </div>
+      </div>
+
+      <!-- SPY Term Structure -->
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title"><span id="lk-term-title">—</span> Term Structure</span>
+          <span style="font-size:11px;color:var(--text3)">만기별 ATM IV 곡선 · 콘탱고/백워데이션</span>
+        </div>
+        <div id="lk-term-structure" style="padding:12px 16px">
+          <div class="loading"><div class="spinner"></div>Loading…</div>
+        </div>
+      </div>
+
+      <!-- 키레벨 비교 테이블 -->
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Key Level Tracker</span>
+          <span style="font-size:11px;color:var(--text3)">가장 가까운 만기 vs 선택만기 합산 비교</span>
+        </div>
+        <div style="overflow-x:auto">
+          <table class="data-table">
+            <thead><tr>
+              <th>레벨</th>
+              <th style="color:var(--green)">최근월물</th>
+              <th style="color:var(--blue)">선택만기 합산</th>
+              <th>괴리</th>
+              <th>해석</th>
+            </tr></thead>
+            <tbody id="lk-keylevel-tbody">
+              <tr><td colspan="5"><div class="loading"><div class="spinner"></div>Loading…</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 전체 Strike 원본 테이블 (2개월 이내) -->
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Strike 원본 — 전 만기 (2개월 이내)</span>
+          <span style="font-size:11px;color:var(--text3)">가중치 미적용 원본값</span>
+        </div>
+        <div style="max-height:420px;overflow-y:auto;overflow-x:auto">
+          <table class="data-table">
+            <thead><tr>
+              <th>만기</th><th>DTE</th><th>Strike</th>
+              <th>DEX</th><th>GEX</th><th>Vanna</th><th>Charm</th>
+            </tr></thead>
+            <tbody id="lk-raw-tbody">
+              <tr><td colspan="7"><div class="loading"><div class="spinner"></div>Loading…</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      </div><!-- /lk-body -->
+
+    </div><!-- /tab-lookup -->
 
     <!-- ══ Tab 3: Structure ══════════════════════════════════ -->
     <div class="tab-panel" id="tab-structure">

@@ -1,0 +1,169 @@
+// ============================================
+// dex-lookup.js — 일반 종목 옵션 분석 (조회 탭용)
+//
+// Market 탭이 보는 dex:spy와 같은 모양의 expirations를 아무 종목에 대해 만든다.
+//   expirations[expiry] = { strikes:[{strike, dex, gex, vanna, charm, callOI, putOI, ...}],
+//                           flip_strike, dte, expiry_type, atm_iv, otm_call_iv, otm_put_iv, iv_skew }
+//
+// 계산식은 vanna_analyzer.js의 calculateAndStore() 2~5단계와 같다 (필터 → 행사가 합산 →
+// BS 그릭스 → 만기별 플립·IV). 저장은 하지 않고 결과만 돌려준다.
+// 개별 종목은 LEAPS·먼 행사가까지 체인이 길어서, 화면에 쓸 범위(만기·행사가)만 남긴다.
+// ============================================
+
+import { fetchOptionChain } from './option-chain.js';
+import { calcGreeks, parseOption, calcFlipStrike, classifyExpiry } from './vanna_analyzer.js';
+
+export const LOOKUP_MAX_DTE    = 120;   // Market 탭 그림은 최대 90일까지 본다
+export const LOOKUP_STRIKE_PCT = 0.30;  // 현재가 ±30% 행사가만
+
+// 미국 주식·ETF 티커 (BRK.B, BF-B 같은 클래스 표기 허용)
+export const LOOKUP_SYMBOL_RE = /^[A-Z][A-Z0-9]{0,5}([.\-][A-Z])?$/;
+
+export function normalizeLookupSymbol(raw) {
+  const s = String(raw ?? '').trim().toUpperCase();
+  return LOOKUP_SYMBOL_RE.test(s) ? s : null;
+}
+
+/**
+ * 옵션 행 배열 → 만기별 expirations (dex:spy 형식)
+ * options: [{ option(OCC), iv, open_interest, volume, ... }]
+ */
+export function buildExpirations(options, spot, {
+  maxDte    = LOOKUP_MAX_DTE,
+  strikePct = LOOKUP_STRIKE_PCT,
+} = {}) {
+  if (!(spot > 0)) return {};
+  const lo = strikePct != null ? spot * (1 - strikePct) : -Infinity;
+  const hi = strikePct != null ? spot * (1 + strikePct) : Infinity;
+
+  // 1. 필터 + 만기·행사가별 합산
+  const expiryMap = {};
+  for (const o of options ?? []) {
+    const parsed = parseOption(o.option ?? '');
+    if (!parsed) continue;
+    const { strike, dte, type, expiry } = parsed;
+    if (dte < 0 || (maxDte != null && dte > maxDte)) continue;
+    if (strike < lo || strike > hi) continue;
+    if (!(o.iv > 0)) continue;
+    const oi  = o.open_interest || 0;
+    const vol = o.volume        || 0;
+    if (!(oi > 0 || vol > 0)) continue;
+
+    const byStrike = (expiryMap[expiry] ??= {});
+    const s = (byStrike[strike] ??= {
+      strike, dte, expiry,
+      callOI: 0, putOI: 0, callVolume: 0, putVolume: 0,
+      iv: 0, ivCount: 0,
+    });
+    const oiEff = oi > 0 ? oi : vol;
+    if (type === 'C') { s.callOI += oiEff; s.callVolume += vol; }
+    else              { s.putOI  += oiEff; s.putVolume  += vol; }
+    s.iv += o.iv; s.ivCount++;
+  }
+
+  // 2. 그릭스 → strike별 DEX/GEX/Vanna/Charm (calculateAndStore와 같은 식)
+  const expirations = {};
+  const dteOf = {};
+  for (const [expiry, strikeMap] of Object.entries(expiryMap)) {
+    const strikes = [];
+    dteOf[expiry] = Object.values(strikeMap)[0]?.dte ?? null;
+    for (const s of Object.values(strikeMap)) {
+      const { strike, dte, callOI, putOI, callVolume, putVolume } = s;
+      const iv = s.ivCount > 0 ? s.iv / s.ivCount : 0.20;
+      const greeks = calcGreeks(spot, strike, dte === 0 ? 0.001 : dte, iv);
+      if (!greeks) continue;
+      const netOI = callOI - putOI;
+      strikes.push({
+        strike, expiry, callOI, putOI, callVolume, putVolume,
+        avg_iv: +iv.toFixed(4),
+        dex:   (greeks.delta * callOI * 100 - greeks.delta * putOI * 100) / 1e6,
+        gex:   netOI * greeks.gamma * 100 * spot / 1e6,
+        vanna: greeks.vanna * netOI * 100 * spot / 1e6,
+        charm: greeks.charm * netOI * 100 / 1e6,
+      });
+    }
+    if (strikes.length) {
+      strikes.sort((a, b) => a.strike - b.strike);
+      expirations[expiry] = strikes;
+    }
+  }
+
+  // 3. 만기별 플립·ATM IV·스큐
+  const allExpiries = Object.keys(expirations);
+  const r4 = x => (x == null ? null : +x.toFixed(4));
+  const avg = a => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
+  for (const expiry of allExpiries) {
+    const strikes = expirations[expiry];
+    const atm = strikes.reduce((best, s) =>
+      Math.abs(s.strike - spot) < Math.abs(best.strike - spot) ? s : best, strikes[0]);
+    const atmIV = atm?.avg_iv ?? null;
+    const band  = spot * 0.05;
+    const otmCallIV = avg(strikes.filter(s => s.strike > spot && s.strike <= spot + band).map(s => s.avg_iv).filter(Boolean));
+    const otmPutIV  = avg(strikes.filter(s => s.strike < spot && s.strike >= spot - band).map(s => s.avg_iv).filter(Boolean));
+    const ivSkew = (atmIV && otmCallIV && otmPutIV) ? (otmCallIV - otmPutIV) / atmIV : null;
+
+    expirations[expiry] = {
+      strikes,
+      flip_strike: calcFlipStrike(strikes),
+      dte:         dteOf[expiry],   // (calculateAndStore는 strikes에 dte가 없어 null로 저장됨 — 여기선 채운다)
+      expiry_type: classifyExpiry(expiry, allExpiries),
+      atm_iv:      atmIV,
+      otm_call_iv: r4(otmCallIV),
+      otm_put_iv:  r4(otmPutIV),
+      iv_skew:     r4(ivSkew),
+    };
+  }
+
+  // 만기 오름차순으로 정렬된 객체
+  return Object.fromEntries(Object.entries(expirations).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+/**
+ * 종목 하나를 조회해 조회 탭 응답을 만든다.
+ * 실패는 { ok:false, status, reason, error } 로 돌려준다 (throw 하지 않음).
+ */
+export async function lookupSymbolDex(rawSymbol, { fetchChain = fetchOptionChain } = {}) {
+  const symbol = normalizeLookupSymbol(rawSymbol);
+  if (!symbol) {
+    return { ok: false, status: 400, reason: 'bad_symbol', error: '티커 형식이 올바르지 않습니다' };
+  }
+
+  let raw;
+  try {
+    raw = await fetchChain(symbol);
+  } catch (e) {
+    return { ok: false, status: 502, reason: 'provider_error', symbol, error: e.message };
+  }
+
+  const meta    = raw?._meta ?? {};
+  const options = raw?.data?.options ?? [];
+  const spot    = Number(raw?.data?.current_price);
+
+  if (meta.notCached) {
+    return { ok: false, status: 404, reason: 'not_cached', symbol,
+      error: `${symbol} 옵션체인이 지금 공급자 캐시에 없습니다. 잠시 뒤 다시 조회해 주세요` };
+  }
+  if (!options.length || !(spot > 0)) {
+    return { ok: false, status: 404, reason: 'no_options', symbol,
+      error: `${symbol} 옵션체인을 찾지 못했습니다 (옵션이 없는 종목이거나 티커가 다릅니다)` };
+  }
+
+  const expirations = buildExpirations(options, spot);
+  if (!Object.keys(expirations).length) {
+    return { ok: false, status: 404, reason: 'no_options', symbol,
+      error: `${symbol} 미결제약정이 있는 ${LOOKUP_MAX_DTE}일 이내 옵션이 없습니다` };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    symbol,
+    spot,
+    updated_at:      new Date().toISOString(),
+    data_updated_at: meta.updatedMs ? new Date(meta.updatedMs).toISOString() : null,
+    provider:        meta.provider ?? null,
+    max_dte:         LOOKUP_MAX_DTE,
+    strike_pct:      LOOKUP_STRIKE_PCT,
+    expirations,
+  };
+}

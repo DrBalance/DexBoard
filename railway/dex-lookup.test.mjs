@@ -1,0 +1,130 @@
+// 조회 탭 계산 테스트 — node railway/dex-lookup.test.mjs (네트워크 없음)
+import assert from 'node:assert/strict';
+import {
+  buildExpirations, lookupSymbolDex, normalizeLookupSymbol,
+  LOOKUP_MAX_DTE, LOOKUP_STRIKE_PCT,
+} from './dex-lookup.js';
+import { calcGreeks } from './vanna_analyzer.js';
+
+let pass = 0, fail = 0;
+async function t(name, fn) {
+  try { await fn(); pass++; console.log('  ✓', name); }
+  catch (e) { fail++; console.log('  ✗', name, '\n    ', e.message); }
+}
+
+const DAY = 86_400_000;
+const now = Date.now();
+const ymd = ms => new Date(ms).toISOString().slice(0, 10);
+const occ = (root, date, type, strike) =>
+  `${root}${date.slice(2, 4)}${date.slice(5, 7)}${date.slice(8, 10)}${type}${String(Math.round(strike * 1000)).padStart(8, '0')}`;
+
+const SPOT = 200;
+const d10 = ymd(now + 10 * DAY), d40 = ymd(now + 40 * DAY), d400 = ymd(now + 400 * DAY);
+
+// CBOE 행 형태 (option-chain.js 반환 형태)
+function chain(root, dates, strikes, { callOI = 100, putOI = 50, iv = 0.4 } = {}) {
+  const out = [];
+  for (const d of dates) for (const k of strikes) {
+    out.push({ option: occ(root, d, 'C', k), iv, open_interest: callOI, volume: 5 });
+    out.push({ option: occ(root, d, 'P', k), iv, open_interest: putOI,  volume: 5 });
+  }
+  return out;
+}
+
+await t('티커 정규화: 소문자·공백 허용, 이상한 값은 거부', () => {
+  assert.equal(normalizeLookupSymbol(' nvda '), 'NVDA');
+  assert.equal(normalizeLookupSymbol('brk.b'), 'BRK.B');
+  assert.equal(normalizeLookupSymbol('BF-B'), 'BF-B');
+  for (const bad of ['', '../x', 'TOOLONGX', '1ABC', 'A B', null]) {
+    assert.equal(normalizeLookupSymbol(bad), null, String(bad));
+  }
+});
+
+await t('Market 탭과 같은 형식: 만기별 { strikes, flip_strike, dte, atm_iv, iv_skew }', () => {
+  const ex = buildExpirations(chain('ABC', [d10, d40], [180, 190, 200, 210, 220]), SPOT);
+  assert.deepEqual(Object.keys(ex), [d10, d40]);
+  const e = ex[d10];
+  assert.ok(Array.isArray(e.strikes) && e.strikes.length === 5);
+  for (const k of ['flip_strike', 'dte', 'expiry_type', 'atm_iv', 'otm_call_iv', 'otm_put_iv', 'iv_skew']) {
+    assert.ok(k in e, k);
+  }
+  assert.equal(typeof e.dte, 'number');
+  assert.equal(e.atm_iv, 0.4);
+  assert.equal(e.iv_skew, 0);
+  const s = e.strikes[0];
+  for (const k of ['strike', 'expiry', 'callOI', 'putOI', 'avg_iv', 'dex', 'gex', 'vanna', 'charm']) {
+    assert.ok(k in s, k);
+  }
+});
+
+await t('그릭스 식이 calculateAndStore와 같음 (DEX·GEX·Vanna·Charm, 단위 백만)', () => {
+  const ex = buildExpirations(chain('ABC', [d40], [200], { callOI: 300, putOI: 100, iv: 0.5 }), SPOT);
+  const s = ex[d40].strikes[0];
+  const g = calcGreeks(SPOT, 200, ex[d40].dte, 0.5);
+  const net = 300 - 100;
+  const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} vs ${b}`);
+  close(s.dex,   (g.delta * 300 * 100 - g.delta * 100 * 100) / 1e6);
+  close(s.gex,   net * g.gamma * 100 * SPOT / 1e6);
+  close(s.vanna, g.vanna * net * 100 * SPOT / 1e6);
+  close(s.charm, g.charm * net * 100 / 1e6);
+});
+
+await t(`만기 ${LOOKUP_MAX_DTE}일·행사가 ±${LOOKUP_STRIKE_PCT * 100}% 밖은 버림`, () => {
+  const ex = buildExpirations(chain('ABC', [d10, d400], [100, 150, 200, 250, 300]), SPOT);
+  assert.deepEqual(Object.keys(ex), [d10]);
+  assert.deepEqual(ex[d10].strikes.map(s => s.strike), [150, 200, 250]);
+});
+
+await t('OI·거래량이 모두 0이거나 IV가 없는 행은 버림', () => {
+  const rows = [
+    { option: occ('ABC', d10, 'C', 200), iv: 0.3, open_interest: 0, volume: 0 },
+    { option: occ('ABC', d10, 'P', 200), iv: 0,   open_interest: 10, volume: 0 },
+    { option: occ('ABC', d10, 'C', 210), iv: 0.3, open_interest: 0, volume: 7 },
+  ];
+  const ex = buildExpirations(rows, SPOT);
+  assert.deepEqual(ex[d10].strikes.map(s => s.strike), [210]);
+  assert.equal(ex[d10].strikes[0].callOI, 7);  // OI 없으면 거래량으로 대신
+});
+
+await t('조회: 정상 응답에 spot·데이터 시각·만기 포함', async () => {
+  const updatedMs = now - 60_000;
+  const r = await lookupSymbolDex('abc', {
+    fetchChain: async (sym) => {
+      assert.equal(sym, 'ABC');
+      return { data: { current_price: SPOT, options: chain('ABC', [d10], [190, 200, 210]) }, _meta: { provider: 'marketdata', updatedMs } };
+    },
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.symbol, 'ABC');
+  assert.equal(r.spot, SPOT);
+  assert.equal(r.data_updated_at, new Date(updatedMs).toISOString());
+  assert.deepEqual(Object.keys(r.expirations), [d10]);
+});
+
+await t('조회: 잘못된 티커는 공급자를 부르지 않고 400', async () => {
+  let called = false;
+  const r = await lookupSymbolDex('../etc', { fetchChain: async () => { called = true; } });
+  assert.equal(r.status, 400);
+  assert.equal(called, false);
+});
+
+await t('조회: 캐시에 없음(204)·옵션 없음·공급자 오류를 구분', async () => {
+  const notCached = await lookupSymbolDex('ABC', {
+    fetchChain: async () => ({ data: { current_price: null, options: [] }, _meta: { noData: true, notCached: true } }),
+  });
+  assert.equal(notCached.reason, 'not_cached');
+  assert.equal(notCached.status, 404);
+
+  const none = await lookupSymbolDex('ABC', {
+    fetchChain: async () => ({ data: { current_price: null, options: [] }, _meta: { noData: true } }),
+  });
+  assert.equal(none.reason, 'no_options');
+
+  const err = await lookupSymbolDex('ABC', { fetchChain: async () => { throw new Error('Marketdata HTTP 402 ABC'); } });
+  assert.equal(err.reason, 'provider_error');
+  assert.equal(err.status, 502);
+  assert.match(err.error, /402/);
+});
+
+console.log(`\n결과: ${pass} 통과, ${fail} 실패`);
+if (fail) process.exit(1);

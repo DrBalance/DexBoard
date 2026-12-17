@@ -9,6 +9,7 @@ import http from "http";
 import { calculateAndStore, collectSymbol, getTodayET } from "./vanna_analyzer.js";
 import { runScreenerCollection, fetchScreenerSymbols, analyzeSymbol, saveSymbolRows, updateScreenedTicker, runWatchlistScan, pruneWatchlistGroup } from "./screener-engine.js";
 import { fetchChartData, VALID_RESOLUTIONS } from "./chart-api.js";
+import { lookupSymbolDex } from "./dex-lookup.js";
 
 const TWELVE_KEY = process.env.TWELVE_KEY || "";
 const PORT        = process.env.PORT        || 8080;
@@ -897,6 +898,38 @@ if (req.method === "GET" && req.url.startsWith("/analyze-symbol")) {
     sendJSON(res, 500, { ok: false, error: err.message });
     return;
   }
+}
+
+// ── POST /dex-lookup ─────────────────────────────────────────────
+// 조회 탭: 아무 종목의 옵션체인을 받아 Market 탭과 같은 만기별 DEX/GEX/Vanna/Charm을 돌려준다.
+// 저장하지 않는다. CF Worker(/api/lookup/dex/:symbol)가 KV에 잠시 캐시해서 호출 수를 줄인다.
+if (req.method === "POST" && req.url === "/dex-lookup") {
+  const auth = req.headers["x-cron-secret"];
+  if (CRON_SECRET && auth !== CRON_SECRET) {
+    sendJSON(res, 401, { error: "Unauthorized" });
+    return;
+  }
+  let body = {};
+  try {
+    const raw = await new Promise((resolve, reject) => {
+      let d = '';
+      req.on('data', c => { d += c; if (d.length > 2000) reject(new Error('too large')); });
+      req.on('end', () => resolve(d));
+      req.on('error', reject);
+    });
+    body = JSON.parse(raw || '{}');
+  } catch { body = {}; }
+
+  let result;
+  try {
+    result = await lookupSymbolDex(body.symbol);
+  } catch (e) {
+    result = { ok: false, status: 500, reason: 'internal', error: e.message };
+  }
+  if (!result.ok) console.warn(`[dex-lookup] ${body.symbol}: ${result.reason} ${result.error}`);
+  const { status, ...payload } = result;
+  sendJSON(res, status, payload);
+  return;
 }
 
 // ── POST /analyze-symbol ──────────────────────────────────────────
