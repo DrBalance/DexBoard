@@ -22,6 +22,22 @@ let _ratio = 1;          // SPX ÷ SPY (SPX 데이터가 없으면 1)
 let _unit = 'SPX';
 let _sel = null;         // 마켓 탭에서 반영된 만기 날짜 배열 (null = 전부)
 let _loading = false;
+let _w = 0;              // 마지막으로 그린 폭 (px)
+
+// 차트를 섹션의 실제 폭으로 그린다 (SVG 좌표 1 = 1px). 고정 viewBox를 늘리면 넓은 화면에서 글씨가 커진다
+function _width() {
+  const w = Math.round((_el?.clientWidth ?? 0) - 32);   // 좌우 패딩 16px씩
+  return w > 200 ? w : 760;
+}
+let _resizeTimer = null;
+if (typeof window !== 'undefined') {
+  window.addEventListener('resize', () => {
+    clearTimeout(_resizeTimer);
+    _resizeTimer = setTimeout(() => {
+      if (_m && _el?.clientWidth && Math.abs(_width() - _w) > 24) _render();
+    }, 200);
+  });
+}
 
 export function initGammaSection(el) {
   _el = el;
@@ -77,6 +93,7 @@ export function toPriceUnits(m, k) {
 function _render() {
   if (!_el || !_m) return;
   const m = _m, v = toPriceUnits(m, _ratio);
+  _w = _width();
   const combo = _mk.combo;
   const gexPos = m.gex >= 0;
   const notes = [
@@ -117,13 +134,13 @@ function _render() {
     </div>
 
     <div class="jd-sub-title" style="font-weight:600;margin:6px 0">감마 텀스트럭처 (0~60일 만기 전부)</div>
-    ${renderTermBlock(v)}
+    ${renderTermBlock(v, { width: _w })}
 
     <div class="jd-sub-title" style="font-weight:600;margin:14px 0 6px">행사가별 감마</div>
     <div id="mk-gamma-strike">${_renderStrike()}</div>
 
     <div class="jd-sub-title" style="font-weight:600;margin:14px 0 6px">가격별 GEX와 플립</div>
-    ${renderProfileBlock(v)}
+    ${renderProfileBlock(v, { width: _w })}
 
     <div class="jd-hint">
       ${_unit === 'SPX' ? `SPX 옵션을 SPY 단위로 바꿔 SPY 옵션과 합친 뒤(미결제약정의 약 ${Math.round((combo?.spxOiShare ?? 0) * 100)}%가 SPX), 가격만 SPX로 다시 바꿔 보여 줍니다(SPX ÷ SPY = ${_ratio.toFixed(2)}). 판단 탭 지수 국면과 같은 숫자입니다.` : ''}
@@ -147,7 +164,7 @@ function _renderStrike() {
     : `마켓 탭에서 고른 만기 ${_sel.length}개 중 데이터가 있는 ${chosen.length}개`;
   if (!rows.length) return `<div class="jd-status">${selText}: 현재가 ±${STRIKE_RANGE * 100}% 안에 감마가 없습니다.</div>`;
 
-  const W = 760, H = 230, L = 56, R = 12, Tp = 16, B = 30;
+  const W = _w || _width(), H = 230, L = 60, R = 12, Tp = 18, B = 40;
   const xs = rows.map(r => r.strike * k);
   const xmin = Math.min(...xs, S * k * (1 - STRIKE_RANGE)), xmax = Math.max(...xs, S * k * (1 + STRIKE_RANGE));
   const maxAbs = Math.max(1e-9, ...rows.flatMap(r => [Math.abs(r.call), Math.abs(r.put), Math.abs(r.net)]));
