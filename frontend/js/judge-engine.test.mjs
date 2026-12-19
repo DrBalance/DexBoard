@@ -4,7 +4,7 @@ import {
   isUsDst, expiryCloseMs, yearsToExpiry, buildLegs, gexAt, exposures, findFlip,
   termStructure, termTrend, realizedVol, vixInfo, regime, vannaGates, charmGate,
   analyze, scanScore, makeContext, STRATEGIES, JUDGE_THRESHOLDS,
-  constantMaturityIv, marketIvInfo, combineIndexChains, COMBO_SYMBOL,
+  constantMaturityIv, marketIvInfo, combineIndexChains, COMBO_SYMBOL, strikeGamma,
 } from './judge-engine.js';
 import { bsGreeks } from './radar-engine.js';
 
@@ -297,6 +297,32 @@ console.log('\n[SPX + SPY 합치기]');
   const ctx = makeContext({ nowMs: NOW, today: '2026-12-15', vixNow: 17, vixHist: [] });
   const am = analyze(c, { ...ctx, closes: [] });
   assert('합친 종목 analyze 가능', am && am.groups.includes('INDEX') && am.spot === 700);
+}
+
+
+console.log('\n[행사가별 감마] strikeGamma');
+{
+  const exps = [
+    { expiry_date: '2026-12-18', strikes: [
+      { strike: 95,  call_oi: 0,    put_oi: 2000, put_iv: 0.25 },
+      { strike: 100, call_oi: 1000, put_oi: 500,  call_iv: 0.2, put_iv: 0.22 },
+      { strike: 105, call_oi: 1500, put_oi: 0,    call_iv: 0.18 },
+    ] },
+    { expiry_date: '2027-01-15', strikes: [
+      { strike: 100, call_oi: 800, put_oi: 800, call_iv: 0.2, put_iv: 0.2 },
+    ] },
+  ];
+  const legs = buildLegs(exps, NOW);
+  const rows = strikeGamma(100, legs);
+  assert('행사가 3개, 오름차순', rows.length === 3 && rows[0].strike === 95 && rows[2].strike === 105);
+  const sum = rows.reduce((a, r) => a + r.net, 0);
+  assert('순감마 합 = exposures GEX', near(sum, exposures(100, legs).gex, 1e-9), `${sum} vs ${exposures(100, legs).gex}`);
+  assert('콜 몫 ≥ 0, 풋 몫 ≤ 0', rows.every(r => r.call >= 0 && r.put <= 0));
+  assert('net = call + put', rows.every(r => near(r.net, r.call + r.put, 1e-12)));
+  const only = strikeGamma(100, legs, { expiries: new Set(['2027-01-15']) });
+  assert('만기 거르기: 1/15만 → 100 하나', only.length === 1 && only[0].strike === 100);
+  assert('같은 OI·IV 콜풋은 상쇄', near(only[0].net, 0, 1e-12));
+  assert('빈 만기 집합 → 빈 배열', strikeGamma(100, legs, { expiries: new Set() }).length === 0);
 }
 
 console.log(`\n결과: ${passed} 통과, ${failed} 실패`);

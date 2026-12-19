@@ -19,6 +19,7 @@ import { CF_API } from '../config.js';
 import { renderHeatmap, updateHeatmapSpot } from '../heatmap.js';
 import { commitSelection, enabledExpiries, describeSelection } from '../expiry-select.js';
 import { calculateTermStructure, renderTermStructure, renderDexTermStructure, classifyExpiry, renderVannaDistChart } from '../options-charts.js';
+import { initGammaSection, refreshGammaSection, setGammaExpiries } from '../gamma-section.js';
 
 const WORKER_URL = CF_API;
 
@@ -47,6 +48,8 @@ const ROW_COLORS = [
  *   nearWindow(spot)  Flip 탐색 범위 (행사가 ±)
  *   levelTol(spot)    Key Level 해석 임계값 { wall, flip }
  *   shortLabel / shortExpiry(expirations, todayStr)  Key Level 비교 기준 만기 (0DTE 등)
+ *   gamma          true면 'mk-gamma'에 SPX 감마 분석 섹션을 그린다 (Market 탭만).
+ *                  행사가별 감마는 SPY일 때 반영된 만기 선택을 따른다
  */
 export function createMarketView(cfg) {
   const P = cfg.prefix;
@@ -76,12 +79,19 @@ export function createMarketView(cfg) {
     _el('mk-deselect-btn')?.addEventListener('click', () => _setAllEnabled(false));
     _el('mk-reset-btn')?.addEventListener('click', _resetWeights);
 
+    if (cfg.gamma) initGammaSection(_el('mk-gamma'));
     if (_symbol) _load();
     if (cfg.pollMs) _pollTimer = setInterval(() => { if (_symbol) _load(); }, cfg.pollMs);
   }
 
   function refresh() {
     if (_symbol) _load();
+    if (cfg.gamma) refreshGammaSection();
+  }
+
+  // SPX 감마 분석의 행사가별 감마가 따라갈 만기 (SPY 만기 선택일 때만)
+  function _syncGamma() {
+    if (cfg.gamma && _symbol === 'SPY') setGammaExpiries(enabledExpiries(_expiryConfig));
   }
 
   // 다른 종목으로 바꿔 불러오기 (조회 탭)
@@ -144,6 +154,7 @@ export function createMarketView(cfg) {
       _renderRawTable(dexData.expirations);
       _renderExpiryHeatmapPanel(dexData.expirations);
       _apply();
+      _syncGamma();
       return true;
 
     } catch (err) {
@@ -244,6 +255,7 @@ export function createMarketView(cfg) {
     _apply();
     if (_rawData) _renderExpiryHeatmapPanel(_rawData.expirations);
     _renderApplyStatus();
+    _syncGamma();
   }
 
   // ── Apply ─────────────────────────────────────────────────
@@ -1055,6 +1067,7 @@ const _marketView = createMarketView({
   defaultSymbol:  'SPY',
   pollMs:         5 * 60_000,
   termMode:       'index',
+  gamma:          true,
   nearWindow:     () => 20,
   levelTol:       () => ({ wall: 2, flip: 1 }),
   shortLabel:     '0DTE',

@@ -205,6 +205,25 @@ export function gexProfile(S0, legs, range = 0.08, points = 33) {
   return out;
 }
 
+// ─── 행사가별 감마 ────────────────────────────────────────────────
+// 지금 현재가에서 행사가마다 걸린 딜러 GEX ($M, 1% 움직임당). exposures()와 같은 부호·단위.
+//   call: 콜 OI 몫 (+), put: 풋 OI 몫 (−), net: 둘의 합
+//   expiries: 포함할 만기 날짜 Set (없으면 전부)
+export function strikeGamma(S, legs, { expiries = null } = {}) {
+  const by = new Map();
+  for (const l of legs) {
+    if (expiries && !expiries.has(l.expiry)) continue;
+    if (!(l.T > 0)) continue;
+    const g = bsGreeks(S, l.K, Math.max(l.T, MIN_T) * 365, l.iv).gamma;
+    const v = l.q * g * 100 * S * S * 0.01 / 1e6;
+    let r = by.get(l.K);
+    if (!r) { r = { strike: l.K, call: 0, put: 0, net: 0 }; by.set(l.K, r); }
+    if (l.put) r.put += v; else r.call += v;
+    r.net += v;
+  }
+  return [...by.values()].sort((a, b) => a.strike - b.strike);
+}
+
 // ─── 감마 텀스트럭처 (앞으로) ─────────────────────────────────────
 // 오늘 미결제약정이 그대로라는 가정에서, 각 만기가 지난 직후 남는 감마와 플립.
 // 남은 만기들은 그 시점까지 시간이 흐른 상태로 다시 계산 (시간 감쇠 포함).

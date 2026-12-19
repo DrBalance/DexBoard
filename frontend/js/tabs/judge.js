@@ -9,6 +9,8 @@
 // 계산은 judge-engine.js. Radar 탭은 그대로 둔다.
 // 조회 탭도 이 화면을 쓴다: loadMarketContext()로 시장 기준(SPY IV·지수 국면)을 받고
 // renderStockJudge()로 아무 종목의 판단 화면을 그린다.
+// SPX+SPY 지수의 감마 텀스트럭처·가격별 GEX·IV/실현변동성/감마 부호 카드는 마켓 탭 '감마 분석 (SPX)'
+// 섹션(gamma-section.js)으로 옮겼다. 그 섹션도 renderTermBlock·renderProfileBlock을 쓴다.
 // ============================================
 import { CF_API } from '../config.js';
 import {
@@ -28,7 +30,7 @@ let _loading = false;
 let _closesOk = false;
 let _combo = null;       // SPX+SPY 합친 지수 정보 { ratio, spxDate, spxSpot, spxOiShare } | null
 let _spxNote = null;     // SPX를 못 합친 이유 (표시용)
-let _market = null;      // 조회 탭용 시장 요약 { at, ctxBase, idx, combo, spxNote, closesOk, date }
+let _market = null;      // 조회 탭·마켓 탭 감마 분석용 시장 요약 { at, ctxBase, idx, combo, spxNote, closesOk, date, idxTicker, idxCloses, comboNote }
 let _marketPromise = null;
 const MARKET_TTL_MS = 10 * 60 * 1000;
 const SPX_MAX_GAP_DAYS = 3;   // SPY 데이터와 SPX 데이터 날짜 차이 허용 (달력일)
@@ -214,31 +216,34 @@ function _marketMeta(ctxBase) {
 }
 
 function _renderSubject(m, idx, isIndex = !_subject) {
+  // SPX+SPY 지수 화면: 감마 텀스트럭처·가격별 GEX·감마 부호/IV/실현변동성은 마켓 탭 감마 분석으로 옮김
+  const moved = isIndex && m.symbol === COMBO_SYMBOL;
+  let n = 0;
   return `
   <section class="jd-card">
-    <div class="jd-card-title">1. 국면 — ${_esc(m.symbol)}${isIndex ? ' (지수)' : ''}</div>
-    ${_renderRegime(m)}
+    <div class="jd-card-title">${++n}. 국면 — ${_esc(m.symbol)}${isIndex ? ' (지수)' : ''}</div>
+    ${_renderRegime(m, moved)}
   </section>
   ${!isIndex && idx ? _renderVsIndex(m, idx) : ''}
-  <section class="jd-card">
-    <div class="jd-card-title">2. 감마 텀스트럭처 (앞으로)</div>
+  ${moved ? '' : `<section class="jd-card">
+    <div class="jd-card-title">${++n}. 감마 텀스트럭처 (앞으로)</div>
     ${_renderTerm(m)}
   </section>
   <section class="jd-card">
     <div class="jd-card-title">가격별 GEX와 플립</div>
     ${_renderProfile(m)}
-  </section>
+  </section>`}
   <section class="jd-card">
-    <div class="jd-card-title">3. DEX · 바나 · 참</div>
+    <div class="jd-card-title">${++n}. DEX · 바나 · 참</div>
     ${_renderFlows(m)}
   </section>
   ${isIndex ? `<section class="jd-card">
-    <div class="jd-card-title">4. 추천 전략</div>
+    <div class="jd-card-title">${++n}. 추천 전략</div>
     ${_renderStrategy(m)}
   </section>` : ''}`;
 }
 
-function _renderRegime(m) {
+function _renderRegime(m, moved = false) {
   const r = m.regime;
   const gexSide = m.gex >= 0 ? '양감마 (움직임을 누름)' : '음감마 (움직임을 키움)';
   return `
@@ -252,16 +257,17 @@ function _renderRegime(m) {
     ${_kv('플립까지', m.distPct != null ? `${_pct(m.distPct)} (${m.distBands.toFixed(1)}밴드)` : '—', m.distPct >= 0 ? 'jd-pos' : 'jd-neg')}
     ${_kv('위치', POS_LABEL[m.position] ?? '—')}
     ${_kv('중립대', `플립 ±${(m.bandPct * 100).toFixed(2)}% (하루 1σ)`)}
-    ${_kv('감마', gexSide, m.gex >= 0 ? 'jd-pos' : 'jd-neg')}
+    ${moved ? '' : _kv('감마', gexSide, m.gex >= 0 ? 'jd-pos' : 'jd-neg')}
     ${_kv('GEX (1% 움직임당)', _m(m.gex), m.gex >= 0 ? 'jd-pos' : 'jd-neg')}
     ${_kv('감마 크기', `${m.gexSize} (순비율 ${(m.gexNorm * 100).toFixed(0)}%)`)}
-    ${_kv('IV 30일 (만기 보간)', m.atmIv != null ? `${(m.atmIv * 100).toFixed(1)}%` : '—')}
+    ${moved ? '' : _kv('IV 30일 (만기 보간)', m.atmIv != null ? `${(m.atmIv * 100).toFixed(1)}%` : '—')}
     ${m.iv90 != null ? _kv('IV 90일 / 30÷90', `${(m.iv90 * 100).toFixed(1)}% / ${m.ivRatio != null ? m.ivRatio.toFixed(2) : '—'}${m.ivRatio > JUDGE_THRESHOLDS.termInvert ? ' 역전' : ''}`, m.ivRatio > JUDGE_THRESHOLDS.termInvert ? 'jd-neg' : '') : ''}
-    ${_kv('실현변동성 21일', m.rv != null ? `${(m.rv * 100).toFixed(1)}%` : '—')}
-    ${_kv('IV − 실현', m.ivMinusRv != null ? `${m.ivMinusRv >= 0 ? '+' : ''}${(m.ivMinusRv * 100).toFixed(1)}pt` : '—', m.ivMinusRv == null ? '' : m.ivMinusRv >= 0 ? 'jd-pos' : 'jd-neg')}
+    ${moved ? '' : _kv('실현변동성 21일', m.rv != null ? `${(m.rv * 100).toFixed(1)}%` : '—')}
+    ${moved ? '' : _kv('IV − 실현', m.ivMinusRv != null ? `${m.ivMinusRv >= 0 ? '+' : ''}${(m.ivMinusRv * 100).toFixed(1)}pt` : '—', m.ivMinusRv == null ? '' : m.ivMinusRv >= 0 ? 'jd-pos' : 'jd-neg')}
     ${_kv('콜월 / 풋 OI 피크', `${m.callWall ? _px(m.callWall) : '—'} / ${m.putPeak ? _px(m.putPeak) : '—'}${m.symbol === COMBO_SYMBOL && _combo && (m.callWall || m.putPeak) ? `<span class="jd-muted"> (SPX ${m.callWall ? _int(m.callWall * _combo.ratio) : '—'} / ${m.putPeak ? _int(m.putPeak * _combo.ratio) : '—'})</span>` : ''}`)}
   </div>
-  <div class="jd-hint">중립대 안에서는 크기를 줄이고, 종가가 중립대 밖에서 이틀 버티면 국면을 정합니다.</div>`;
+  <div class="jd-hint">중립대 안에서는 크기를 줄이고, 종가가 중립대 밖에서 이틀 버티면 국면을 정합니다.</div>
+  ${moved ? `<div class="jd-hint">감마 부호·IV·실현변동성 카드와 감마 텀스트럭처, 가격별 GEX는 마켓 탭 '감마 분석 (SPX)'에서 SPX 가격으로 봅니다. 국면 판정에는 그대로 들어갑니다.</div>` : ''}`;
 }
 
 function _renderVsIndex(m, idx) {
@@ -277,6 +283,7 @@ function _renderVsIndex(m, idx) {
 }
 
 // ── 텀스트럭처 ────────────────────────────────────────────────────
+export function renderTermBlock(m) { return _renderTerm(m); }
 function _renderTerm(m) {
   const rows = m.term ?? [];
   if (rows.length < 2) return '<div class="jd-status">만기 데이터가 부족합니다.</div>';
@@ -335,6 +342,7 @@ function _termSvg(rows) {
 }
 
 // ── 가격별 GEX 프로필 ────────────────────────────────────────────
+export function renderProfileBlock(m) { return _renderProfile(m); }
 function _renderProfile(m) {
   const p = m.profile ?? [];
   if (!p.length) return '';
@@ -452,8 +460,11 @@ export async function loadMarketContext({ force = false } = {}) {
   _marketPromise = (async () => {
     try {
       if (!force && _ctxBase && _indexSym && _metrics[_indexSym]) {
+        const tk = _data.tickers ?? [];
         _market = { at: Date.now(), ctxBase: _ctxBase, idx: _metrics[_indexSym], combo: _combo,
-          spxNote: _indexSym === COMBO_SYMBOL ? null : _spxNote, closesOk: _closesOk, date: _data?.date ?? null };
+          spxNote: _indexSym === COMBO_SYMBOL ? null : _spxNote, closesOk: _closesOk, date: _data?.date ?? null,
+          idxTicker: tk.find(t => t.symbol === COMBO_SYMBOL) ?? tk.find(t => t.symbol === 'SPY') ?? null,
+          idxCloses: (_closes.SPY ?? []).map(r => r.close), comboNote: _spxNote };
         return _market;
       }
       const [chainsRes, closesRes, ivRes, spxRes] = await Promise.all([
@@ -474,7 +485,8 @@ export async function loadMarketContext({ force = false } = {}) {
       try { idx = it ? analyze(it, { ...mk.ctxBase, closes: spyCloses.map(r => r.close) }) : null; }
       catch (e) { console.warn('[judge] 지수 분석 실패', e); }
       _market = { at: Date.now(), ctxBase: mk.ctxBase, idx, combo: mk.combo,
-        spxNote: idx?.symbol === COMBO_SYMBOL ? null : mk.spxNote, closesOk, date: data?.date ?? null };
+        spxNote: idx?.symbol === COMBO_SYMBOL ? null : mk.spxNote, closesOk, date: data?.date ?? null,
+        idxTicker: it ?? null, idxCloses: spyCloses.map(r => r.close), comboNote: mk.spxNote };
       return _market;
     } finally {
       _marketPromise = null;
@@ -548,7 +560,7 @@ function _spxEq(m, x) {
 }
 function _int(x) { return Math.round(x).toLocaleString('en-US'); }
 function _px(x) { return x == null ? '—' : `$${_num(x)}`; }
-function _num(x) { return x == null ? '—' : (x >= 100 ? x.toFixed(1) : x.toFixed(2)); }
+function _num(x) { return x == null ? '—' : (x >= 1000 ? _int(x) : x >= 100 ? x.toFixed(1) : x.toFixed(2)); }
 function _pct(x) { return `${x >= 0 ? '+' : ''}${(x * 100).toFixed(2)}%`; }
 function _esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
