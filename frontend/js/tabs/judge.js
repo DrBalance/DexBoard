@@ -283,8 +283,9 @@ function _renderVsIndex(m, idx) {
 }
 
 // ── 텀스트럭처 ────────────────────────────────────────────────────
-export function renderTermBlock(m) { return _renderTerm(m); }
-function _renderTerm(m) {
+// opts.width: 그릴 곳의 실제 픽셀 폭. 주면 SVG 좌표 1 = 화면 1px이라 글씨가 폭에 따라 커지지 않는다
+export function renderTermBlock(m, opts = {}) { return _renderTerm(m, opts); }
+function _renderTerm(m, opts = {}) {
   const rows = m.term ?? [];
   if (rows.length < 2) return '<div class="jd-status">만기 데이터가 부족합니다.</div>';
   const tr = m.trend;
@@ -295,7 +296,7 @@ function _renderTerm(m) {
 
   return `
   ${summary.length ? `<div class="jd-term-summary">${summary.map(s => `<div>${s}</div>`).join('')}</div>` : ''}
-  ${_termSvg(rows)}
+  ${_termSvg(rows, opts.width)}
   <div class="jd-table-wrap"><table class="data-table jd-table">
     <thead><tr><th>시점</th><th>남은 시간</th><th>그 만기의 GEX</th><th>감마 비중</th><th>지난 뒤 남는 GEX</th><th>지난 뒤 플립</th><th>지난 뒤 참/일</th></tr></thead>
     <tbody>${rows.map(r => `<tr>
@@ -311,8 +312,8 @@ function _renderTerm(m) {
   <div class="jd-hint">오늘 미결제약정이 그대로라는 가정의 그림이라, 새 포지션이 들어오면 매일 다시 그려집니다. "지난 뒤" 값은 남은 만기들을 그 시점까지 시간이 흐른 상태로 다시 계산한 것이라 시간 감쇠(참)가 들어 있습니다. 참/일 양수 = 하루가 지날 때 딜러 매수.</div>`;
 }
 
-function _termSvg(rows) {
-  const W = 760, H = 220, L = 56, R = 12, Tp = 14, B = 34;
+function _termSvg(rows, width) {
+  const W = width > 0 ? width : 760, H = 220, L = 60, R = 12, Tp = 18, B = 34;
   const n = rows.length;
   const vals = rows.flatMap(r => [r.gexOwn ?? 0, r.gexAfter ?? 0]);
   const maxAbs = Math.max(1e-9, ...vals.map(Math.abs));
@@ -327,7 +328,8 @@ function _termSvg(rows) {
   }).join('');
   const line = rows.map((r, i) => `${i ? 'L' : 'M'}${cx(i).toFixed(1)},${y(r.gexAfter).toFixed(1)}`).join(' ');
   const dots = rows.map((r, i) => `<circle cx="${cx(i).toFixed(1)}" cy="${y(r.gexAfter).toFixed(1)}" r="3" fill="${r.gexAfter >= 0 ? 'var(--green)' : 'var(--red)'}"/>`).join('');
-  const labels = rows.map((r, i) => `<text x="${cx(i).toFixed(1)}" y="${H - B + 14}" text-anchor="middle" class="jd-ax">${r.key === 'now' ? '지금' : r.expiry.slice(5)}</text>`).join('');
+  const every = Math.max(1, Math.ceil(36 / step));   // 좁은 화면에서는 날짜를 건너뛰어 겹치지 않게
+  const labels = rows.map((r, i) => i % every ? '' : `<text x="${cx(i).toFixed(1)}" y="${H - B + 14}" text-anchor="middle" class="jd-ax">${r.key === 'now' ? '지금' : r.expiry.slice(5)}</text>`).join('');
   return `<svg class="jd-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="만기별 감마 텀스트럭처">
     <line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--border2)"/>
     <text x="${L - 6}" y="${y(maxAbs) + 4}" text-anchor="end" class="jd-ax">${_m(maxAbs)}</text>
@@ -342,20 +344,28 @@ function _termSvg(rows) {
 }
 
 // ── 가격별 GEX 프로필 ────────────────────────────────────────────
-export function renderProfileBlock(m) { return _renderProfile(m); }
-function _renderProfile(m) {
+export function renderProfileBlock(m, opts = {}) { return _renderProfile(m, opts); }
+function _renderProfile(m, opts = {}) {
   const p = m.profile ?? [];
   if (!p.length) return '';
-  const W = 760, H = 200, L = 56, R = 12, Tp = 12, B = 28;
+  const W = opts.width > 0 ? opts.width : 760, H = 210, L = 60, R = 12, Tp = 12, B = 40;
   const xs = p.map(x => x.price), gs = p.map(x => x.gex);
   const xmin = Math.min(...xs), xmax = Math.max(...xs);
   const maxAbs = Math.max(1e-9, ...gs.map(Math.abs));
   const x = v => L + (W - L - R) * (v - xmin) / (xmax - xmin);
   const y = v => Tp + (H - Tp - B) * (1 - (v + maxAbs) / (2 * maxAbs));
   const path = p.map((pt, i) => `${i ? 'L' : 'M'}${x(pt.price).toFixed(1)},${y(pt.gex).toFixed(1)}`).join(' ');
-  const vline = (v, color, dash, label) => (v == null || v < xmin || v > xmax) ? '' :
-    `<line x1="${x(v)}" x2="${x(v)}" y1="${Tp}" y2="${H - B}" stroke="${color}" ${dash ? 'stroke-dasharray="4 3"' : ''}/>
-     <text x="${x(v)}" y="${H - B + 13}" text-anchor="middle" class="jd-ax" fill="${color}">${label}</text>`;
+  // 세로선 라벨은 겹치면 아래 줄로 내린다 (플립과 현재가가 가까울 때)
+  const marks = [
+    { v: m.putPeak, color: 'var(--red)', dash: true, text: `풋 ${_num(m.putPeak)}` },
+    { v: m.callWall, color: 'var(--green)', dash: true, text: `콜월 ${_num(m.callWall)}` },
+    { v: m.flip, color: 'var(--amber)', dash: true, text: `G ${_num(m.flip)}` },
+    { v: m.spot, color: 'var(--text1)', dash: false, text: `현재 ${_num(m.spot)}` },
+  ].filter(k => k.v != null && k.v >= xmin && k.v <= xmax).map(k => ({ ...k, x: x(k.v) }));
+  const rowsOf = stackLabels(marks);
+  const vlines = marks.map((k, i) =>
+    `<line x1="${k.x.toFixed(1)}" x2="${k.x.toFixed(1)}" y1="${Tp}" y2="${H - B}" stroke="${k.color}" ${k.dash ? 'stroke-dasharray="4 3"' : ''}/>
+     <text x="${k.x.toFixed(1)}" y="${H - B + 13 + rowsOf[i] * 12}" text-anchor="middle" class="jd-ax" fill="${k.color}">${k.text}</text>`).join('');
   const band = m.flip ? `<rect x="${x(Math.max(xmin, m.flip * (1 - m.bandPct)))}" y="${Tp}" width="${Math.max(0, x(Math.min(xmax, m.flip * (1 + m.bandPct))) - x(Math.max(xmin, m.flip * (1 - m.bandPct))))}" height="${H - Tp - B}" fill="var(--amber)" opacity="0.10"/>` : '';
   return `<svg class="jd-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="가격별 GEX">
     ${band}
@@ -363,10 +373,7 @@ function _renderProfile(m) {
     <text x="${L - 6}" y="${y(maxAbs) + 4}" text-anchor="end" class="jd-ax">${_m(maxAbs)}</text>
     <text x="${L - 6}" y="${y(-maxAbs) + 4}" text-anchor="end" class="jd-ax">${_m(-maxAbs)}</text>
     <path d="${path}" fill="none" stroke="var(--purple)" stroke-width="2"/>
-    ${vline(m.putPeak, 'var(--red)', true, `풋 ${_num(m.putPeak)}`)}
-    ${vline(m.callWall, 'var(--green)', true, `콜월 ${_num(m.callWall)}`)}
-    ${vline(m.flip, 'var(--amber)', true, `G ${_num(m.flip)}`)}
-    ${vline(m.spot, 'var(--text1)', false, `현재 ${_num(m.spot)}`)}
+    ${vlines}
   </svg>
   <div class="jd-hint">현재가를 ±8% 옮겨 가며 GEX를 다시 계산한 곡선입니다(IV는 행사가별로 고정). 0을 지나는 곳이 플립이고, 노란 띠가 중립대입니다.</div>`;
 }
@@ -541,6 +548,27 @@ export function renderStockJudge(container, t, closes, market, { marketError = n
     </div>
   </div>`;
   return m;
+}
+
+// 차트 세로선 라벨(풋·콜월·플립·현재가)이 겹치면 아래 줄로 내린다. 반환: 같은 순서의 줄 번호 (마켓 탭 감마 분석도 씀)
+export function stackLabels(items, { pad = 4 } = {}) {
+  const ends = [];   // 줄마다 마지막 라벨 오른쪽 끝
+  const rows = new Array(items.length);
+  items.map((it, i) => ({ ...it, i })).sort((a, b) => a.x - b.x).forEach(it => {
+    const half = textWidth(it.text) / 2;
+    let r = ends.findIndex(e => e + pad <= it.x - half);
+    if (r < 0) { r = ends.length; ends.push(-Infinity); }
+    ends[r] = it.x + half;
+    rows[it.i] = r;
+  });
+  return rows;
+}
+
+// 10px 차트 글씨의 대략 폭: 한글 10px, 그 밖 6px
+export function textWidth(text) {
+  let w = 0;
+  for (const ch of String(text ?? '')) w += /[\u3131-\uD79D]/.test(ch) ? 10 : 6;
+  return w;
 }
 
 // ── 포맷 ─────────────────────────────────────────────────────────
