@@ -285,7 +285,7 @@ throw new Error(`KV write failed for ${key}: ${res.status} ${text}`);
 // ─────────────────────────────────────────────────────────────────
 // Read from CF KV
 // ─────────────────────────────────────────────────────────────────
-async function kvGet(key) {
+export async function kvGet(key) {
 if (!CF_KV_URL) return null;
 try {
 const res = await fetch(`${CF_KV_URL}/kv-read?key=${encodeURIComponent(key)}`, {
@@ -755,6 +755,10 @@ async function fetchCBOE() {
 return fetchOptionChain("SPY");
 }
 
+// 마지막으로 계산한 0DTE 체인 (시나리오 카드용, 메모리)
+let _latest0dte = null;
+export function getLatest0dte() { return _latest0dte; }
+
 export async function calculateAndStore() {
 // 1. CBOE 옵션체인 fetch
 const raw = await fetchCBOE();
@@ -940,6 +944,7 @@ const newStrikes = zeroStrikes.map(s => {
     putOi15m,    // 15분 증감 (계약수)
     callOiOpen,  // 장 시작 대비 누적 증감 (계약수)
     putOiOpen,   // 장 시작 대비 누적 증감 (계약수)
+    avg_iv:      s.avg_iv,  // 행사가 IV (시나리오 카드가 실제 남은 시간으로 그릭스를 다시 계산)
     dex:         s.dex,
     gex:         s.gex,
     vanna:       s.vanna,
@@ -955,6 +960,8 @@ const payload0dte = {
   strikes:    newStrikes,
 };
 await kvPut('dex:spy:0dte', payload0dte);
+_latest0dte = { expiry: nextTradingDate, spot, updatedAt, atmIv: expirations[nextTradingDate]?.atm_iv ?? null,
+  strikes: newStrikes.map(s => ({ strike: s.strike, callOI: s.callOI, putOI: s.putOI, iv: s.avg_iv })) };
 console.log(`[KV] dex:spy:0dte 저장 완료 -- 만기일 ${nextTradingDate}, ${newStrikes.length}건`);
 
 // ── 10. SPY 0DTE 스트라이크 스냅샷 D1 저장 ──────────────────────

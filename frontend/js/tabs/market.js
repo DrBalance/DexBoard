@@ -20,6 +20,7 @@ import { renderHeatmap, updateHeatmapSpot } from '../heatmap.js';
 import { commitSelection, enabledExpiries, describeSelection } from '../expiry-select.js';
 import { calculateTermStructure, renderTermStructure, renderDexTermStructure, classifyExpiry, renderVannaDistChart } from '../options-charts.js';
 import { initGammaSection, refreshGammaSection, setGammaExpiries } from '../gamma-section.js';
+import { initScenarioSection, refreshScenarioSection } from '../scenario-section.js';
 
 const WORKER_URL = CF_API;
 
@@ -80,6 +81,7 @@ export function createMarketView(cfg) {
     _el('mk-reset-btn')?.addEventListener('click', _resetWeights);
 
     if (cfg.gamma) initGammaSection(_el('mk-gamma'));
+    if (cfg.gamma) initScenarioSection(_el('mk-scenario'));
     if (_symbol) _load();
     if (cfg.pollMs) _pollTimer = setInterval(() => { if (_symbol) _load(); }, cfg.pollMs);
   }
@@ -87,6 +89,7 @@ export function createMarketView(cfg) {
   function refresh() {
     if (_symbol) _load();
     if (cfg.gamma) refreshGammaSection();
+    if (cfg.gamma) refreshScenarioSection();
   }
 
   // SPX 감마 분석의 행사가별 감마가 따라갈 만기 (SPY 만기 선택일 때만)

@@ -122,6 +122,73 @@ export default {
       return json(data, 200, corsHeaders);
     }
 
+    // ── GET /api/scenario/0dte ──────────────────────────────────
+    // 라이브 탭 0DTE 시나리오 카드 (Railway scenario-runner가 1분마다 갱신)
+    if (request.method === "GET" && path === "/api/scenario/0dte") {
+      const data = await env.DEX_KV.get("scenario:0dte", { type: "json" });
+      if (!data) return json({ error: "No scenario yet" }, 200, corsHeaders);
+      return json(data, 200, corsHeaders);
+    }
+
+    // ── GET /api/scenario-log?kind=0dte|weekly|monthly&limit=20 ──
+    // 시나리오 카드·채점 기록 (최근 것부터). 읽기 전용
+    if (request.method === "GET" && path === "/api/scenario-log") {
+      const kind  = url.searchParams.get("kind") ?? "0dte";
+      const limit = Math.min(120, Math.max(1, parseInt(url.searchParams.get("limit") ?? "20", 10) || 20));
+      try {
+        await ensureScenarioTable(env);
+        const rows = await env.DB.prepare(
+          `SELECT date, kind, payload, saved_at FROM scenario_log WHERE kind = ? ORDER BY date DESC LIMIT ?`
+        ).bind(kind, limit).all();
+        const items = (rows.results ?? []).map(r => {
+          let p = null; try { p = JSON.parse(r.payload); } catch (_) {}
+          return { date: r.date, kind: r.kind, saved_at: r.saved_at, ...(p ?? {}) };
+        });
+        return json({ items }, 200, corsHeaders);
+      } catch (err) {
+        return json({ items: [], error: err.message }, 500, corsHeaders);
+      }
+    }
+
+    // ── POST /d1/scenario-log ───────────────────────────────────
+    // body: { date, kind, fix?: true, ...payload }
+    //   fix=true  → 처음 저장한 것을 지킨다 (주간·월말 카드: 월요일에 고정)
+    //   그 밖     → 덮어쓴다 (0DTE 마감 채점, 주간·월말 채점 갱신)
+    if (request.method === "POST" && path === "/d1/scenario-log") {
+      const secret = request.headers.get("x-cron-secret");
+      if (env.CRON_SECRET && secret !== env.CRON_SECRET) {
+        return json({ error: "Unauthorized" }, 401, corsHeaders);
+      }
+      const body = await request.json();
+      const { date, kind, fix, ...payload } = body ?? {};
+      if (!date || !["0dte", "weekly", "monthly"].includes(kind)) {
+        return json({ error: "date, kind(0dte|weekly|monthly) 필수" }, 400, corsHeaders);
+      }
+      await ensureScenarioTable(env);
+      const verb = fix ? "INSERT OR IGNORE" : "INSERT OR REPLACE";
+      const r = await env.DB.prepare(
+        `${verb} INTO scenario_log (date, kind, payload, saved_at) VALUES (?,?,?,?)`
+      ).bind(date, kind, JSON.stringify(payload), new Date().toISOString()).run();
+      return json({ ok: true, date, kind, changed: r?.meta?.changes ?? null }, 200, corsHeaders);
+    }
+
+    // ── GET /api/v2/spy-daily?days=70 ───────────────────────────
+    // SPY·VIX 일별 종가 (spy_daily_close). 마켓 탭 주간·월말 시나리오용, 읽기 전용
+    if (request.method === "GET" && path === "/api/v2/spy-daily") {
+      const days = Math.min(400, Math.max(10, parseInt(url.searchParams.get("days") ?? "70", 10) || 70));
+      try {
+        const rows = await env.DB.prepare(`
+          SELECT date, close, vix_close FROM spy_daily_close
+          WHERE date >= date('now', '-' || ? || ' days') AND close IS NOT NULL
+          ORDER BY date ASC
+        `).bind(days).all();
+        const items = (rows.results ?? []).map(r => ({ date: r.date, close: r.close, vix: r.vix_close }));
+        return json({ items }, 200, corsHeaders);
+      } catch (err) {
+        return json({ items: [], error: err.message }, 500, corsHeaders);
+      }
+    }
+
     // ── GET /api/dex/:symbol ────────────────────────────────────
     // 날짜조회 탭용: 전체 만기 expirations 구조
     // /api/dex/0dte 는 위에서 먼저 매칭되므로 여기선 0dte 제외
@@ -2061,3 +2128,19 @@ function json(data, status = 200, extraHeaders = {}) {
 
 // 조회 탭 라우트 (파일 끝에 둔 import도 모듈 시작 때 먼저 읽힌다)
 import { handleLookup, isLookupPath } from './lookup.js';
+
+// scenario_log 테이블 (없으면 만든다). 시나리오 카드와 채점 기록
+let _scenarioTableReady = false;
+async function ensureScenarioTable(env) {
+  if (_scenarioTableReady) return;
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS scenario_log (
+      date     TEXT NOT NULL,
+      kind     TEXT NOT NULL,
+      payload  TEXT NOT NULL,
+      saved_at TEXT NOT NULL,
+      PRIMARY KEY (date, kind)
+    )
+  `).run();
+  _scenarioTableReady = true;
+}
