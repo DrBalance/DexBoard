@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js",
-    "test": "node near-dte.test.mjs && node option-chain.test.mjs && node dex-lookup.test.mjs && node quote.test.mjs"
+    "test": "node scenario-0dte.test.mjs && node near-dte.test.mjs && node option-chain.test.mjs && node dex-lookup.test.mjs && node quote.test.mjs"
   },
   "dependencies": {
     "node-fetch": "^3.3.2",

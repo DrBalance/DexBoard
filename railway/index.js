@@ -12,6 +12,7 @@ import { runScreenerCollection, fetchScreenerSymbols, analyzeSymbol, saveSymbolR
 import { fetchChartData, VALID_RESOLUTIONS } from "./chart-api.js";
 import { lookupSymbolDex } from "./dex-lookup.js";
 import { getQuote } from "./quote.js";
+import { scenarioTick } from "./scenario-runner.js";
 
 const TWELVE_KEY = process.env.TWELVE_KEY || "";
 const PORT        = process.env.PORT        || 8080;
@@ -2033,6 +2034,12 @@ if (isWeekday() && h === 9 && new Date().getMinutes() === 50) {
   })();
 }
 
+// 평일 ET 09:35~마감 뒤 1시간, 1분마다 0DTE 시나리오 카드 갱신·채점 (scenario-runner.js)
+if (isWeekday() && h >= 9 && h <= 16) {
+  scenarioTick({ spy: _cache.spy.price, postLog: postScenarioLog })
+    .catch(e => console.warn('[scenario] tick 오류:', e.message));
+}
+
 // 평일 ET 09:00~16:59, 15분마다 DEX 계산
 if (isWeekday()) {
   const now = new Date();
@@ -2044,6 +2051,17 @@ if (isWeekday()) {
 }
 
 }, 60_000);
+
+// 시나리오 채점 D1 저장 (scenario_log)
+async function postScenarioLog(payload) {
+  const res = await fetch(`${CF_WORKER_URL}/d1/scenario-log`, {
+    method:  'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cron-secret': CRON_SECRET },
+    body:    JSON.stringify(payload),
+    signal:  AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`scenario-log ${res.status}`);
+}
 
 // 최초 실행
 lastSession = getMarketSession();

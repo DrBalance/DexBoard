@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="./css/components.css">
 <link rel="stylesheet" href="/css/screener-structure.css">
 <link rel="stylesheet" href="./css/judge.css">
+<link rel="stylesheet" href="./css/scenario.css">
 </head>
 <body>
 <div id="app">
@@ -123,6 +124,15 @@
           <div class="metric-value" id="m-max-pain">—</div>
           <div class="metric-sub" id="m-max-pain-sub">max pain</div>
         </div>
+      </div>
+
+      <!-- 0DTE 베팅 시나리오 — scenario-card.js (카드·채점은 Railway scenario-runner) -->
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">0DTE 베팅 시나리오</span>
+          <span class="ts" id="sc-ts">—</span>
+        </div>
+        <div id="lv-scenario"><div class="loading"><div class="spinner"></div>Loading…</div></div>
       </div>
 
       <!-- 히트맵 카드 -->
@@ -276,6 +286,17 @@
           <span style="font-size:11px;color:var(--text3)">감마 부호 · IV와 실현변동성 · 텀스트럭처 · 행사가별 감마</span>
         </div>
         <div id="mk-gamma">
+          <div class="loading"><div class="spinner"></div>Loading…</div>
+        </div>
+      </div>
+
+      <!-- 베팅 시나리오 (주간·월말) — scenario-section.js. 지수(SPX+SPY) 기준 -->
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">베팅 시나리오 (주간·월말)</span>
+          <span style="font-size:11px;color:var(--text3)">기본 · 대체 · 전환 조건 · 채점</span>
+        </div>
+        <div id="mk-scenario">
           <div class="loading"><div class="spinner"></div>Loading…</div>
         </div>
       </div>

@@ -13,6 +13,7 @@ import { renderHeatmap, updateHeatmapSpot, setHeatmapVix } from '../heatmap.js';
 import { renderOIChart, updateOIChart, renderStrikeTable, renderTop5Panel } from '../oi-chart.js';
 import { initVCChart, setVixSeries, setVoldSeries } from '../vc-chart.js';
 import { renderVannaDistChart } from '../options-charts.js';
+import { renderZeroDteCard } from '../scenario-card.js';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // 내부 상태
@@ -45,6 +46,13 @@ const _state = {
 let _chartInst      = null;
 let _vannaDistInst  = null;
 let _vixDir         = 'neutral'; // 'up' | 'down' | 'neutral'
+
+// 0DTE 베팅 시나리오 (scenario-card.js)
+let _series     = [];     // /api/timeseries 1분 SPY·VIX
+let _scRec      = null;   // /api/scenario/0dte
+let _scLog      = [];     // /api/scenario-log?kind=0dte
+let _scFetchedAt = 0;
+let _scLogAt     = 0;
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -140,6 +148,7 @@ async function fetchKV({ fullUpdate = true } = {}) {
         if (last.vix) { _state.vix = { ..._state.vix, price: last.vix }; renderVIX(); }
         if (last.vold != null) { _state.vold = last.vold; renderVOLD(); }
 
+        _series = series;
         // VIX 시리즈
         const vixSeries = series
           .filter(d => d.vix != null)
@@ -203,6 +212,7 @@ async function fetchKV({ fullUpdate = true } = {}) {
   }
 
   renderCards();
+  _refreshScenario(fullUpdate);
 
   if (!fullUpdate) return;
 
@@ -450,6 +460,34 @@ function _renderVannaDist() {
       dte:    1,
       label:  '0DTE 확률 분포 · Vanna Flip',
     });
+  }
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// 0DTE 베팅 시나리오 카드
+//   카드·상태는 1분에 한 번, 채점 기록은 15분에 한 번 (또는 풀업데이트 때) 받아 온다.
+//   "지금 신호"는 15초마다 받는 시계열로 다시 그린다.
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+async function _refreshScenario(force = false) {
+  const el = document.getElementById('lv-scenario');
+  if (!el) return;
+  const now = Date.now();
+  try {
+    const jobs = [];
+    if (force || now - _scFetchedAt >= 55_000) {
+      _scFetchedAt = now;
+      jobs.push(fetch(`${CF_API}/api/scenario/0dte`).then(r => r.ok ? r.json() : null).then(d => { _scRec = d; }).catch(() => {}));
+    }
+    if (force || now - _scLogAt >= 15 * 60_000) {
+      _scLogAt = now;
+      jobs.push(fetch(`${CF_API}/api/scenario-log?kind=0dte&limit=10`).then(r => r.ok ? r.json() : null).then(d => { _scLog = d?.items ?? []; }).catch(() => {}));
+    }
+    await Promise.all(jobs);
+    renderZeroDteCard(el, _scRec, _series, _scLog, now);
+    const tsEl = document.getElementById('sc-ts');
+    if (tsEl) tsEl.textContent = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+  } catch (e) {
+    console.warn('[Live] 시나리오 카드 실패:', e.message);
   }
 }
 
