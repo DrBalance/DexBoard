@@ -63,10 +63,11 @@ await t('컬럼 배열 → CBOE 행 형태 (spot, theo=mid, 내부 필드 제거
   assert.equal(out.data.options.length, 10);
   const o = out.data.options[0];
   assert.deepEqual(Object.keys(o).sort(),
-    ['ask', 'bid', 'delta', 'gamma', 'iv', 'open_interest', 'option', 'theo', 'volume'].sort());
+    ['ask', 'bid', 'delta', 'gamma', 'iv', 'open_interest', 'option', 'quote_ms', 'theo', 'volume'].sort());
   assert.equal(o.theo, 1.1);
   assert.equal(o.open_interest, 1000);
   assert.ok(out._meta.updatedMs > 0);
+  assert.ok(o.quote_ms > 0, '호가 갱신 시각');
 });
 
 await t('null 값은 0으로 (예전 CBOE처럼 필터가 걸러냄)', () => {

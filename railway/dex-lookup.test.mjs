@@ -1,7 +1,7 @@
 // 조회 탭 계산 테스트 — node railway/dex-lookup.test.mjs (네트워크 없음)
 import assert from 'node:assert/strict';
 import {
-  buildExpirations, lookupSymbolDex, normalizeLookupSymbol,
+  buildExpirations, isRegularQuote, lookupSymbolDex, normalizeLookupSymbol,
   LOOKUP_MAX_DTE, LOOKUP_STRIKE_PCT,
 } from './dex-lookup.js';
 import { calcGreeks } from './vanna_analyzer.js';
@@ -43,6 +43,35 @@ await t('ATM 호가 스프레드: 현재가에 가장 가까운 행사가의 콜
   assert.ok(Math.abs(sp - 0.1) < 1e-4, `spread ${sp}`);
   const noQuote = buildExpirations(chain('XYZ', [d10], [190, 200, 210]), SPOT);
   assert.equal(noQuote[d10].atm_spread_pct, null);
+});
+
+await t('ATM 스프레드: 가까운 행사가 5개 중간값, 달러 폭도 같이', () => {
+  // 행사가 7개 중 현재가 200에 가까운 5개(190~210)만. 210은 넓은 호가(이상치)라 중간값엔 안 끌려감
+  const q = { 190: [3.0, 3.1], 195: [2.5, 2.6], 200: [2.0, 2.1], 205: [1.5, 1.6], 210: [0.5, 1.5], 180: [9, 19], 220: [9, 19] };
+  const rows = chain('XYZ', [d10], [180, 190, 195, 200, 205, 210, 220]).map(o => {
+    const k = Number(o.option.slice(-8)) / 1000;
+    const [bid, ask] = q[k];
+    return { ...o, bid, ask };
+  });
+  const e = buildExpirations(rows, SPOT)[d10];
+  assert.equal(e.atm_spread_status, 'ok');
+  assert.ok(Math.abs(e.atm_spread_abs - 0.1) < 1e-6, `abs ${e.atm_spread_abs}`);
+  assert.ok(e.atm_spread_pct > 0.03 && e.atm_spread_pct < 0.05, `pct ${e.atm_spread_pct}`);
+});
+
+await t('정규장 밖 호가는 스프레드 판정에 안 씀 (보류)', () => {
+  const sat = Date.UTC(2026, 11, 19, 15, 0);       // 토요일
+  const fri1559 = Date.UTC(2026, 11, 18, 20, 59);  // 금요일 15:59 ET
+  const fri1100 = Date.UTC(2026, 11, 18, 16, 0);   // 금요일 11:00 ET
+  assert.equal(isRegularQuote(sat), false);
+  assert.equal(isRegularQuote(fri1559), false);
+  assert.equal(isRegularQuote(fri1100), true);
+  const rows = chain('XYZ', [d10], [190, 200, 210]).map(o => ({ ...o, bid: 1.0, ask: 1.4, quote_ms: fri1559 }));
+  const off = buildExpirations(rows, SPOT)[d10];
+  assert.equal(off.atm_spread_status, 'off_hours');
+  assert.equal(off.atm_spread_pct, null);
+  const on = buildExpirations(rows.map(o => ({ ...o, quote_ms: null })), SPOT, { quoteMs: fri1100 })[d10];
+  assert.equal(on.atm_spread_status, 'ok');
 });
 
 await t('티커 정규화: 소문자·공백 허용, 이상한 값은 거부', () => {

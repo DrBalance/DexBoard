@@ -298,6 +298,7 @@ export function transformMarketdata(b, symbol = '') {
       volume:        num(vol?.[i]),
       bid:           b_,
       ask:           a_,
+      quote_ms:      num(updated?.[i]) > 0 ? num(updated[i]) * 1000 : null,   // 호가 갱신 시각
       _side:         side?.[i] ?? null,
       _strike:       num(strike?.[i]),
       _exp:          num(exp?.[i]),

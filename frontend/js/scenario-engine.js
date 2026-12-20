@@ -314,14 +314,16 @@ export function weeklyProgress(card, rows) {
 // 만기마다 따로 판정해 통과한 것만 카드로 보여 준다 (2026-12-20 원장님 확인)
 //   1. 만기가 있음: 0DTE = 오늘 만기, 주간 = 이번 주 마지막 거래일 만기(월물 아님), 월간 = 이번 달 월물
 //   2. 1σ 범위 안 거래: OI 0DTE 2만·주간 1만·월간 2만 계약 이상, 0DTE는 오늘 거래량 2만 이상,
-//      ATM 호가 스프레드 0DTE 10%·나머지 5% 이하, OI 500 이상 행사가 5개 이상
-//   3. 헤지 규모: 1% 움직일 때 그 만기 딜러 헤지(총 감마) ≥ 20일 평균 거래대금의 2%
+//      ATM 호가 스프레드(근처 5개 행사가 중간값) 0DTE 10%·나머지 5% 이하 또는 0.05달러 이하,
+//      OI 500 이상 행사가 5개 이상. 정규장 밖 호가면 스프레드는 판정 보류
+//   3. 헤지 규모: 1% 움직일 때 그 만기 딜러 헤지(총 감마) ≥ 20일 평균 거래대금의 0.5%
+//      (2026-12-20 원장님 확인: 2%는 대형주에 너무 높았다)
 //   처음 2주(showFailedUntil 전)는 떨어진 만기도 수치를 보여 준다
 export const GATE = {
   '0dte':  { oi: 20000, vol: 20000, spread: 0.10 },
   weekly:  { oi: 10000, spread: 0.05 },
   monthly: { oi: 20000, spread: 0.05 },
-  strikeOi: 500, strikeCount: 5, gexAdvPct: 0.02, advDays: 20,
+  spreadAbs: 0.05, strikeOi: 500, strikeCount: 5, gexAdvPct: 0.005, advDays: 20,
   showFailedUntil: '2027-01-04',
 };
 
@@ -371,6 +373,13 @@ export function expiryGate(kind, date, exp, spot, n, adv, nowMs) {
   const vol = _sum(inBand, s => (s.callVolume ?? 0) + (s.putVolume ?? 0));
   const busy = inBand.filter(s => oiOf(s) >= GATE.strikeOi).length;
   const spread = exp.atm_spread_pct ?? null;
+  const spreadAbs = exp.atm_spread_abs ?? null;
+  const spreadOff = exp.atm_spread_status === 'off_hours';
+  const spreadPass = spreadOff || spread == null ? null
+    : spread <= g.spread || (spreadAbs != null && spreadAbs <= GATE.spreadAbs);
+  const spreadText = spreadOff ? '장 마감 뒤 호가라 판정 보류 (장중에 다시 판정)'
+    : spread == null ? '호가 없음 (다시 받으면 생김)'
+    : `${(spread * 100).toFixed(1)}%${spreadAbs != null ? ` · $${spreadAbs.toFixed(2)}` : ''} (기준 ${(g.spread * 100).toFixed(0)}% 또는 $${GATE.spreadAbs.toFixed(2)} 이하)`;
   // 총 감마: 콜·풋 OI 모두 (딜러 방향과 상관없이 헤지 규모)
   const T = Math.max((expiryCloseMsLocal(date) - nowMs) / (365 * 86400000), 1 / (365 * 24 * 4));
   let gross = 0;
@@ -385,11 +394,10 @@ export function expiryGate(kind, date, exp, spot, n, adv, nowMs) {
   const checks = [
     { key: 'oi', label: '범위 안 OI', pass: oi >= g.oi, text: `${k(oi)}계약 (기준 ${k(g.oi)})` },
     ...(g.vol ? [{ key: 'vol', label: '오늘 거래량', pass: vol >= g.vol, text: `${k(vol)}계약 (기준 ${k(g.vol)})` }] : []),
-    { key: 'spread', label: 'ATM 스프레드', pass: spread == null ? null : spread <= g.spread,
-      text: spread == null ? '호가 없음 (다시 받으면 생김)' : `${(spread * 100).toFixed(1)}% (기준 ${(g.spread * 100).toFixed(0)}% 이하)` },
+    { key: 'spread', label: 'ATM 스프레드', pass: spreadPass, text: spreadText },
     { key: 'strikes', label: `OI ${GATE.strikeOi} 이상 행사가`, pass: busy >= GATE.strikeCount, text: `${busy}개 (기준 ${GATE.strikeCount}개)` },
     { key: 'gex', label: '헤지 규모 ÷ 거래대금', pass: ratio == null ? null : ratio >= GATE.gexAdvPct,
-      text: ratio == null ? '거래대금 없음' : `${(ratio * 100).toFixed(2)}% (기준 ${(GATE.gexAdvPct * 100).toFixed(0)}%)` },
+      text: ratio == null ? '거래대금 없음' : `${(ratio * 100).toFixed(2)}% (기준 ${+(GATE.gexAdvPct * 100).toFixed(2)}%)` },
   ];
   const pass = checks.every(c => c.pass !== false) && checks.find(c => c.key === 'oi').pass === true;
   return { kind, date, pass, checks, sigmaPct, band: { lo, hi }, oi, vol, spread, ratio, grossUsd };
