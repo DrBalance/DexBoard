@@ -105,12 +105,20 @@ export function monthCalendar(y, m0) {
   };
 }
 
-// 오늘 기준으로 볼 달: 만기 주 월요일 전이면 "준비", 그달 마지막 거래일까지는 그달
+// 오늘 기준으로 볼 달 (메인 카드): 그달 월물 만기일까지는 그달, 만기 다음 날부터는 다음 달
+//   (2026-12-20 원장님 확인: 만기가 지나면 월말 카드는 다음 달 전략을 보여 준다)
 export function activeMonth(today) {
   const y = Number(today.slice(0, 4)), m0 = Number(today.slice(5, 7)) - 1;
   const cur = monthCalendar(y, m0);
-  if (today > cur.last) return monthCalendar(m0 === 11 ? y + 1 : y, (m0 + 1) % 12);
+  if (today > cur.opex) return monthCalendar(m0 === 11 ? y + 1 : y, (m0 + 1) % 12);
   return cur;
+}
+
+// 만기는 지났지만 월말이 아직 안 끝난 달 (한 줄 결과로 남긴다). 없으면 null
+export function pendingMonth(today) {
+  const y = Number(today.slice(0, 4)), m0 = Number(today.slice(5, 7)) - 1;
+  const cur = monthCalendar(y, m0);
+  return today > cur.opex && today <= cur.last ? cur : null;
 }
 
 export function phaseOf(cal, today) {
@@ -339,10 +347,8 @@ export function pickStockExpiries(expirations, today, { afterClose = false } = {
   // 이번 주 마지막 거래일 만기가 정석. 없으면 그 주 안의 마지막 만기 (오늘 0DTE와 같으면 0DTE로만)
   const inWeek = dates.filter(d => d >= wDay && d <= wEnd && !isMonthly(d) && d !== zero);
   const weekly = inWeek.length ? inWeek[inWeek.length - 1] : null;
-  // 월간: 그달 월물. 만기가 지나 월말 구간이면 다음 달 월물 체인으로 거래 수준을 본다
-  const y = Number(cal.opex.slice(0, 4)), m0 = Number(cal.opex.slice(5, 7)) - 1;
-  const nextOpex = monthlyOpex(m0 === 11 ? y + 1 : y, (m0 + 1) % 12);
-  const monthly = has(cal.opex) && cal.opex >= today ? cal.opex : has(nextOpex) ? nextOpex : null;
+  // 월간: 카드가 보는 달의 월물 (만기가 지나면 activeMonth가 이미 다음 달)
+  const monthly = has(cal.opex) ? cal.opex : null;
   return { zero, weekly, monthly, wDay, cal };
 }
 

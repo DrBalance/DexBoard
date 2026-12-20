@@ -1,6 +1,6 @@
 // scenario-engine 단위 테스트 — node frontend/js/scenario-engine.test.mjs
 import {
-  monthlyOpex, vixExpiry, monthCalendar, activeMonth, phaseOf, monthEndScenario,
+  monthlyOpex, vixExpiry, monthCalendar, activeMonth, pendingMonth, phaseOf, monthEndScenario,
   weekEnd, weekStart, tradingDaysLeft, weeklyCard, weeklyProgress, isTradingDay, addDays,
   GATE, avgDollarVolume, pickStockExpiries, expiryGate, sessionLeftFrac, zeroDteLevels,
 } from './scenario-engine.js';
@@ -42,7 +42,9 @@ for (const [mon, [opex, vix, type]] of Object.entries(expect)) {
 }
 
 console.log('\n[월말] 활성 달·국면');
-assert('12/19 → 12월 (월말까지)', activeMonth('2026-12-19').month === '2026-12');
+assert('12/18 만기일까지는 12월', activeMonth('2026-12-18').month === '2026-12' && pendingMonth('2026-12-18') === null);
+assert('12/19 → 메인은 1월, 12월은 만기 뒤 남은 달', activeMonth('2026-12-19').month === '2027-01' && pendingMonth('2026-12-19')?.month === '2026-12');
+assert('2027-01-04 → 남은 달 없음 (12월 끝남)', pendingMonth('2027-01-04') === null && activeMonth('2027-01-04').month === '2027-01');
 assert('2027-01-02 → 1월, 만기 주 전', activeMonth('2027-01-02').month === '2027-01' && phaseOf(activeMonth('2027-01-02'), '2027-01-02') === 'pre');
 assert('12/16 → 만기 주', phaseOf(monthCalendar(2026, 11), '2026-12-16') === 'week');
 assert('12/21 → 만기 뒤', phaseOf(monthCalendar(2026, 11), '2026-12-21') === 'post');
@@ -113,7 +115,7 @@ console.log('\n[종목] 만기 고르기·거래 기준');
 {
   const ex = Object.fromEntries(['2026-12-21', '2026-12-24', '2027-01-15', '2027-01-22', '2027-02-19'].map(d => [d, {}]));
   const p = pickStockExpiries(ex, '2026-12-21');
-  assert('월요일 장중: 0DTE 12/21, 주간 12/24, 월간은 12월 만기가 지나 1/15', p.zero === '2026-12-21' && p.weekly === '2026-12-24' && p.monthly === '2027-01-15', JSON.stringify(p));
+  assert('월요일 장중: 0DTE 12/21, 주간 12/24, 월간은 1월 카드라 1/15', p.zero === '2026-12-21' && p.weekly === '2026-12-24' && p.monthly === '2027-01-15' && p.cal.month === '2027-01', JSON.stringify(p));
   const sat = pickStockExpiries(ex, '2026-12-19');
   assert('토요일: 0DTE 없음, 주간은 다음 주 12/24', sat.zero === null && sat.weekly === '2026-12-24');
   const fri = pickStockExpiries({ '2027-01-08': {}, '2027-01-15': {} }, '2027-01-08');
