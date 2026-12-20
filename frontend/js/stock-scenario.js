@@ -69,16 +69,16 @@ export async function renderStockScenario(el, body, symbol) {
 
     const blocks = [];
     const g0 = gates[0], gw = gates[1], gm = gates[2];
-    if (g0.pass) blocks.push(_zeroHtml(zeroDteLevels(t, g0.date, now), symbol));
-    if (gw.pass && m) blocks.push(await _weekly(symbol, t, m, today, min, now, pick, rows, afterClose));
-    if (gm.pass) blocks.push(await _monthly(symbol, m, today, pick, rows));
+    if (g0.pass) blocks.push(_weakHtml(g0) + _zeroHtml(zeroDteLevels(t, g0.date, now), symbol));
+    if (gw.pass && m) blocks.push(_weakHtml(gw) + await _weekly(symbol, t, m, today, min, now, pick, rows, afterClose));
+    if (gm.pass) blocks.push(_weakHtml(gm) + await _monthly(symbol, m, today, pick, rows));
     if (token !== _token) return;
 
     const showFailed = today < GATE.showFailedUntil;
     const failed = gates.filter(g => !g.pass);
     const failedHtml = failed.length && (showFailed || !blocks.length) ? _gateHtml(failed, showFailed) : '';
     el.innerHTML = `<div class="sc-wrap">
-      <div class="sc-meta">${esc(symbol)} ${spot} · 표시 기준 ${gates.map(g => `${KIND_KO[g.kind]} ${g.pass ? '통과' : g.missing ? '만기 없음' : '미달'}`).join(' · ')}${adv ? ` · 20일 평균 거래대금 $${(adv / 1e9).toFixed(2)}B` : ''}</div>
+      <div class="sc-meta">${esc(symbol)} ${spot} · 표시 기준 ${gates.map(g => `${KIND_KO[g.kind]} ${g.pass ? (g.weak ? '통과(딜러 영향 약함)' : '통과') : g.missing ? '만기 없음' : '미달'}`).join(' · ')}${adv ? ` · 20일 평균 거래대금 $${(adv / 1e9).toFixed(2)}B` : ''}</div>
       ${blocks.length ? blocks.join('<div style="height:14px"></div>') : (showFailed ? '' : '<div class="sc-muted">옵션 거래가 기준에 못 미쳐 시나리오를 표시하지 않습니다.</div>')}
       ${failedHtml}
     </div>`;
@@ -86,6 +86,12 @@ export async function renderStockScenario(el, body, symbol) {
     console.warn('[stock-scenario] 실패', e);
     if (token === _token) el.innerHTML = `<div class="jd-status jd-err" style="padding:12px 16px">시나리오를 만들지 못했습니다: ${esc(e.message)}</div>`;
   }
+}
+
+// 헤지 규모가 거래대금에 비해 작은 만기: 카드는 보여 주되 표시만
+function _weakHtml(g) {
+  if (!g?.weak || g.ratio == null) return '';
+  return `<div class="sc-meta"><span class="sc-tag warn">${KIND_KO[g.kind]} 딜러 영향 약함 · 헤지 ÷ 거래대금 ${(g.ratio * 100).toFixed(2)}% (기준 ${+(GATE.gexAdvPct * 100).toFixed(2)}%)</span> 딜러 헤지가 거래대금에 비해 작아서, 레벨이 덜 들어맞을 수 있어요.</div>`;
 }
 
 function _gateHtml(failed, withNumbers) {

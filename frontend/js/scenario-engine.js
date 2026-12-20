@@ -316,8 +316,9 @@ export function weeklyProgress(card, rows) {
 //   2. 1σ 범위 안 거래: OI 0DTE 2만·주간 1만·월간 2만 계약 이상, 0DTE는 오늘 거래량 2만 이상,
 //      ATM 호가 스프레드(근처 5개 행사가 중간값) 0DTE 10%·나머지 5% 이하 또는 0.05달러 이하,
 //      OI 500 이상 행사가 5개 이상. 정규장 밖 호가면 스프레드는 판정 보류
-//   3. 헤지 규모: 1% 움직일 때 그 만기 딜러 헤지(총 감마) ≥ 20일 평균 거래대금의 0.5%
-//      (2026-12-20 원장님 확인: 2%는 대형주에 너무 높았다)
+//   3. 헤지 규모: 1% 움직일 때 그 만기 딜러 헤지(총 감마) ÷ 20일 평균 거래대금. 0.5% 미만이면
+//      탈락시키지 않고 "딜러 영향 약함"만 붙인다 (2026-12-20 원장님 확인: 거래대금이 큰 대형주는
+//      한 만기 헤지로는 비율이 낮게 나와서, 시나리오를 얼마나 믿을지 판단하는 데만 쓴다)
 //   처음 2주(showFailedUntil 전)는 떨어진 만기도 수치를 보여 준다
 export const GATE = {
   '0dte':  { oi: 20000, vol: 20000, spread: 0.10 },
@@ -390,17 +391,19 @@ export function expiryGate(kind, date, exp, spot, n, adv, nowMs) {
   }
   const grossUsd = gross * 100 * spot * spot * 0.01;
   const ratio = adv > 0 ? grossUsd / adv : null;
+  const weak = ratio != null && ratio < GATE.gexAdvPct;
   const k = n => n >= 10000 ? `${+(n / 10000).toFixed(1)}만` : Math.round(n).toLocaleString('en-US');
   const checks = [
     { key: 'oi', label: '범위 안 OI', pass: oi >= g.oi, text: `${k(oi)}계약 (기준 ${k(g.oi)})` },
     ...(g.vol ? [{ key: 'vol', label: '오늘 거래량', pass: vol >= g.vol, text: `${k(vol)}계약 (기준 ${k(g.vol)})` }] : []),
     { key: 'spread', label: 'ATM 스프레드', pass: spreadPass, text: spreadText },
     { key: 'strikes', label: `OI ${GATE.strikeOi} 이상 행사가`, pass: busy >= GATE.strikeCount, text: `${busy}개 (기준 ${GATE.strikeCount}개)` },
-    { key: 'gex', label: '헤지 규모 ÷ 거래대금', pass: ratio == null ? null : ratio >= GATE.gexAdvPct,
-      text: ratio == null ? '거래대금 없음' : `${(ratio * 100).toFixed(2)}% (기준 ${+(GATE.gexAdvPct * 100).toFixed(2)}%)` },
+    // 탈락 조건이 아님 (pass는 늘 null), 기준 미만이면 weak
+    { key: 'gex', label: '헤지 규모 ÷ 거래대금', pass: null, warn: weak,
+      text: ratio == null ? '거래대금 없음' : `${(ratio * 100).toFixed(2)}% (기준 ${+(GATE.gexAdvPct * 100).toFixed(2)}%${weak ? ', 딜러 영향 약함' : ''})` },
   ];
   const pass = checks.every(c => c.pass !== false) && checks.find(c => c.key === 'oi').pass === true;
-  return { kind, date, pass, checks, sigmaPct, band: { lo, hi }, oi, vol, spread, ratio, grossUsd };
+  return { kind, date, pass, weak, checks, sigmaPct, band: { lo, hi }, oi, vol, spread, ratio, grossUsd };
 }
 
 function expiryCloseMsLocal(date) {
