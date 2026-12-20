@@ -14,7 +14,7 @@ import { loadMarketContext } from './tabs/judge.js';
 import { toJudgeTicker } from './tabs/stock-judge.js';
 import {
   GATE, avgDollarVolume, pickStockExpiries, expiryGate, sessionLeftFrac, zeroDteLevels,
-  weeklyCard, weeklyProgress, weekStart, monthEndScenario, monthCalendar, tradingDaysLeft, isTradingDay,
+  weeklyCard, weeklyProgress, weekStart, monthEndScenario, monthCalendar, pendingMonth, tradingDaysLeft, isTradingDay,
 } from './scenario-engine.js';
 import { weeklyHtml, monthlyHtml, saveScenarioLog, getScenarioJson } from './scenario-section.js';
 import { SC_RULE } from './scenario-card.js';
@@ -166,6 +166,8 @@ async function _monthly(symbol, m, today, pick, rows) {
     if (r.score.complete) { it.score = { ...r.score, scen: r.scen, aSwitch: r.aSwitch, bEntry: r.bEntry }; saveScenarioLog({ date: it.date, kind, card: it.card, score: it.score }); }
   }
   const mNow = monthEndScenario(cal, rows, today, { flipBelow: m?.position === 'below' });
-  return monthlyHtml({ cal, mCard: card, mNow, monthly: log, ratio: null, label: `${symbol} `,
+  const pc = pendingMonth(today);
+  const mPrev = pc ? monthEndScenario(pc, rows, today) : null;
+  return monthlyHtml({ cal, mCard: card, mNow, mPrev, monthly: log, ratio: null, label: `${symbol} `, today,
     statsNote: '유형 A/B 반등 통계는 S&P 500 기준(지수 통계)입니다. 목표는 이 종목의 콜월·풋 OI 피크, 하락 신호는 이 종목 종가와 VIX로 봅니다.' });
 }

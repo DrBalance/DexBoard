@@ -13,7 +13,7 @@ import { CF_API, CRON_SECRET } from './config.js';
 import { analyze, COMBO_SYMBOL } from './judge-engine.js';
 import { loadMarketContext } from './tabs/judge.js';
 import {
-  activeMonth, monthCalendar, monthEndScenario, weeklyCard, weeklyProgress, weekStart, weekEnd, isTradingDay, nextTradingDay,
+  activeMonth, pendingMonth, monthCalendar, monthEndScenario, weeklyCard, weeklyProgress, weekStart, weekEnd, isTradingDay, nextTradingDay,
 } from './scenario-engine.js';
 
 let _el = null;
@@ -130,6 +130,9 @@ async function _load() {
       }
     }
     const mNow = monthEndScenario(cal, rows, today, { flipBelow });
+    // 만기는 지났고 월말이 남은 달 → 한 줄 결과
+    const pc = pendingMonth(today);
+    const mPrev = pc ? monthEndScenario(pc, rows, today) : null;
     for (const it of monthly) {
       if (it.score || !it.card?.cal) continue;
       const c = it.card.cal;
@@ -137,7 +140,7 @@ async function _load() {
       if (r.score.complete) { it.score = { ...r.score, scen: r.scen, aSwitch: r.aSwitch, bEntry: r.bEntry }; _saveLog({ date: it.date, kind: 'monthly', card: it.card, score: it.score }); }
     }
 
-    _render({ today, ratio, m, rows, wCard, wPreview, wProg, weekly, cal, mCard, mNow, monthly });
+    _render({ today, ratio, m, rows, wCard, wPreview, wProg, weekly, cal, mCard, mNow, mPrev, monthly });
   } catch (e) {
     console.warn('[scenario] 불러오기 실패', e);
     if (_el) _el.innerHTML = `<div class="jd-status jd-err" style="padding:12px 16px">시나리오를 불러오지 못했습니다: ${esc(e.message)}</div>`;
@@ -206,9 +209,33 @@ function _baseShort(c) {
 }
 
 // ─── 월말 ────────────────────────────────────────────────────────
-function _monthlyHtml({ cal, mCard, mNow: r, monthly, ratio, label = '', statsNote = '' }) {
+// 만기가 지난 달 한 줄: 하락 신호가 없으면 결과만, 있으면 월말까지 반등을 따라감
+function _prevMonthLine(p, sym) {
+  const c = p.cal, sc = p.score;
+  const mon = `${Number(c.month.slice(5, 7))}월`;
+  if (sc.weekRet == null) return `${mon}: 만기 주 종가가 없어 판정하지 못했어요`;
+  const week = `만기 주 ${sym} ${pct(sc.weekRet)}`;
+  if (!p.decline) {
+    return sc.weekRet >= 0
+      ? `${mon}: ${week}, 하락 신호 없음 → 기본(바나 지지) 맞았어요`
+      : `${mon}: ${week}, 하락 신호 기준에는 못 미쳤지만 바나 지지는 약했어요`;
+  }
+  const run = sc.opexToEnd != null ? ` 만기 종가 → ${sc.complete ? '월말' : '오늘'} ${pct(sc.opexToEnd)}.` : '';
+  let step = '';
+  if (c.type === 'A') {
+    step = p.aSwitch ? (p.aSwitch.kept ? ` ${mdw(p.aSwitch.date)} VIX가 만기일 종가 아래로 내려와 반등을 이어 갔어요.` : ` 3거래일 동안 VIX가 안 내려와 ${mdw(p.aSwitch.date)}에 반등을 접었어요.`)
+      : ' 3거래일 안에 VIX가 만기일 종가 아래로 오는지 보고 있어요.';
+  } else {
+    step = p.bEntry ? ` ${mdw(p.bEntry.date)} VIX 하락 확인으로 들어간 자리 (${sym} ${p.bEntry.close})${sc.bEntryToEnd != null ? `, 그 뒤 ${pct(sc.bEntryToEnd)}` : ''}.`
+      : ` ${mdw(c.vix)} VIX 만기 뒤 VIX가 빠지는 날을 기다리고 있어요.`;
+  }
+  return `${mon}: ${week}, VIX ${pts(sc.vixChg)} → <b>하락 신호</b>.${run}${step} 월말 ${mdw(c.last)}까지 따라가요.`;
+}
+
+function _monthlyHtml({ cal, mCard, mNow: r, mPrev = null, monthly, ratio, label = '', statsNote = '', today = '' }) {
   const lv = mCard?.levels ?? null;
   const A = cal.type === 'A';
+  const sym = esc(mCard?.symbol ?? 'SPY');
   const tags = [
     `<span class="sc-tag">유형 ${cal.type}: VIX 만기 ${A ? '만기 주 안' : '만기 다음 주'}</span>`,
     cal.triple ? '<span class="sc-tag warn">FOMC가 만기 주에 겹침 (거친 주)</span>' : '',
@@ -216,24 +243,19 @@ function _monthlyHtml({ cal, mCard, mNow: r, monthly, ratio, label = '', statsNo
     cal.quarterEnd ? `<span class="sc-tag">분기말 ${md(cal.last)}: JPM 칼라 새 행사가 확인</span>` : '',
   ].join('');
   const phaseKo = { pre: `만기 주 전 (만기 주는 ${mdw(cal.weekMon)}부터)`, week: '만기 주', opex: '만기일', post: '만기 뒤 ~ 월말', done: '끝남' }[r.phase];
+  // 시제: 지난 날짜는 결과로, 다가올 날짜는 전망으로
+  const vixPast = today && today > cal.vix;
   const baseText = A
-    ? `수요일 ${mdw(cal.vix)} VIX 만기까지 바나가 지지합니다. 목·금은 지지가 약한 날입니다 (이 유형 만기 주 상승 43/78).`
-    : `만기 주 바나 지지가 더 뚜렷합니다 (상승 25/41). 만기 다음 날부터 ${mdw(cal.vix)} VIX 만기까지는 약세창, 그 뒤 바나·참이 다시 쌓입니다.`;
+    ? (vixPast
+      ? `${mdw(cal.vix)} VIX 만기까지가 바나 지지 구간이었어요. 남은 목·금은 지지가 약한 날이에요 (이 유형 만기 주 상승 43/78).`
+      : `수요일 ${mdw(cal.vix)} VIX 만기까지 바나가 지지할 것으로 봐요. 목·금은 지지가 약한 날이에요 (이 유형 만기 주 상승 43/78).`)
+    : `만기 주는 바나 지지가 더 뚜렷할 것으로 봐요 (상승 25/41). 만기 다음 날부터 ${mdw(cal.vix)} VIX 만기까지는 약세창이고, 그 뒤 바나·참이 다시 쌓일 것으로 봐요.`;
   const altText = A
-    ? `하락 신호가 나오면 만기 종가 ${mdw(cal.opex)}에 사서 월말 ${mdw(cal.last)}까지 반등을 봅니다. 만기 주 하락 뒤 반등 28/35, 1% 넘게 빠지면 15/17 (평균 +2.91%).`
-    : `하락 신호가 나와도 만기 종가에 사지 않습니다 (반등 8/16, 평균 0%${cal.fomcAfter ? ', 만기 뒤 FOMC면 3/8' : ''}). ${mdw(cal.vix)} VIX 만기 뒤 VIX가 빠지는 걸 확인하고 들어갑니다.`;
-  const sig = r.score.weekRet == null ? (r.phase === 'pre' ? '만기 주가 시작되면 판정합니다' : '종가가 아직 없습니다')
-    : `만기 주 ${esc(mCard?.symbol ?? 'SPY')} ${pct(r.score.weekRet)} · VIX ${pts(r.score.vixChg)} (기준 ${mdw(cal.refDay)} 종가) → ${r.decline ? `<b>하락 신호${r.byFlip && !r.byPrice ? ' (플립 중립대 아래)' : ''}</b>${r.strong ? ' · 반등 강' : ''}` : '하락 신호 없음'}`;
-  let follow = '';
-  if (A) {
-    follow = r.aSwitch ? (r.aSwitch.kept ? `만기 뒤 VIX가 만기일 종가 아래로 내려옴 ${mdw(r.aSwitch.date)} → 반등 시나리오 유지` : `만기 뒤 3거래일 동안 VIX가 안 내려옴 ${mdw(r.aSwitch.date)} → 반등 시나리오 접음 (하락 쪽)`)
-      : (r.phase === 'post' ? '만기 뒤 3거래일 안에 VIX가 만기일 종가 아래로 오는지 보는 중' : `전환: 만기 뒤 3거래일 안에 VIX가 ${mdw(cal.opex)} 종가 아래로 안 내려오면 반등을 접습니다`);
-  } else {
-    follow = r.bEntry ? `VIX 만기 뒤 VIX 하락 확인 ${mdw(r.bEntry.date)} (${esc(mCard?.symbol ?? 'SPY')} ${r.bEntry.close}) → 진입 자리` : `진입: ${mdw(cal.vix)} VIX 만기 뒤 VIX 종가가 그날보다 낮아지는 첫날`;
-  }
-  const sc = r.score;
-  const scoreLine = sc.opexToEnd != null
-    ? `만기 종가 → ${sc.complete ? '월말' : '오늘'} ${pct(sc.opexToEnd)} · 만기 뒤 첫 3거래일 ${pct(sc.first3)}${!A && r.bEntry ? ` · 진입 뒤 ${pct(sc.bEntryToEnd)}` : ''}` : '';
+    ? `하락 신호가 나오면 만기 종가 ${mdw(cal.opex)}에 사서 월말 ${mdw(cal.last)}까지 반등을 볼 거예요 (만기 주 하락 뒤 반등 28/35, 1% 넘게 빠지면 15/17, 평균 +2.91%). 만기 뒤 3거래일 안에 VIX가 만기일 종가 아래로 안 내려오면 반등을 접어요.`
+    : `하락 신호가 나와도 만기 종가에는 사지 않을 거예요 (반등 8/16, 평균 0%${cal.fomcAfter ? ', 만기 뒤 FOMC면 3/8' : ''}). ${mdw(cal.vix)} VIX 만기 뒤 VIX가 빠지는 걸 확인하고 들어가요.`;
+  const sig = r.score.weekRet == null ? (r.phase === 'pre' ? '만기 주가 시작되면 판정해요' : '종가가 아직 없어요')
+    : `만기 주 ${sym} ${pct(r.score.weekRet)} · VIX ${pts(r.score.vixChg)} (기준 ${mdw(cal.refDay)} 종가) → ${r.decline ? `<b>하락 신호${r.byFlip && !r.byPrice ? ' (플립 중립대 아래)' : ''}</b>${r.strong ? ' · 반등 강' : ''}` : '하락 신호 없음'}`;
+  const prevLine = mPrev ? _prevMonthLine(mPrev, sym) : '';
   const past = monthly.filter(x => x.score && x.date !== cal.weekMon).slice(0, 6);
   return `
   <div class="sc-scen-title">${esc(label)}월말 · ${esc(cal.month)} (만기 ${mdw(cal.opex)}, VIX 만기 ${mdw(cal.vix)}, 월말 ${mdw(cal.last)})</div>
@@ -243,8 +265,7 @@ function _monthlyHtml({ cal, mCard, mNow: r, monthly, ratio, label = '', statsNo
   <div class="sc-scen${r.scen === 'base' ? ' sc-on' : ''}"><div class="sc-lab">기본 · 하락 신호가 없으면 만기 주는 바나 지지</div>${baseText}</div>
   <div class="sc-scen${r.scen === 'alt' ? ' sc-on' : ''}"><div class="sc-lab">대체 · 하락 신호: 만기 주 종가가 전주 금요일보다 1% 넘게 낮고 VIX 상승 (또는 플립 중립대 아래)</div>${altText}</div>
   <div class="sc-track">${sig}</div>
-  <div class="sc-track">${follow}</div>
-  ${scoreLine ? `<div class="sc-track">${scoreLine}</div>` : ''}
+  ${prevLine ? `<div class="sc-track">${prevLine}</div>` : ''}
   ${past.length ? `<div class="sc-log"><div class="sc-lab">지난 달 채점</div><div class="jd-table-wrap"><table class="data-table sc-table"><thead><tr><th>달</th><th>유형</th><th>만기 주</th><th>신호</th><th>만기→월말</th><th>첫 3일</th></tr></thead><tbody>
     ${past.map(x => `<tr><td>${esc(x.card?.cal?.month ?? x.date.slice(0, 7))}</td><td>${esc(x.card?.cal?.type ?? '—')}</td><td>${pct(x.score.weekRet, 1)}</td><td>${x.score.decline ? '하락' : '지지'}</td><td>${pct(x.score.opexToEnd, 1)}</td><td>${pct(x.score.first3, 1)}</td></tr>`).join('')}
   </tbody></table></div></div>` : ''}
