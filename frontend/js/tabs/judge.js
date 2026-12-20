@@ -18,6 +18,7 @@ import {
   constantMaturityIv, marketIvInfo, combineIndexChains, COMBO_SYMBOL,
 } from '../judge-engine.js';
 import { fillGapSection } from '../gap-section.js';
+import { fillRiseSection } from '../rise-section.js';
 
 let _data = null;
 let _closes = {};
@@ -189,6 +190,7 @@ function _render() {
 
     ${!_subject && idx ? _renderScan(idx) : ''}
     ${!_subject && idx ? '<div id="jd-gap-slot"></div>' : ''}
+    ${!_subject && idx ? '<div id="jd-rise-slot"></div>' : ''}
 
     <div class="jd-foot">
       옵션 데이터는 하루 한 번 수집한 0~60일 만기 체인입니다. 지수(SPX+SPY)는 SPX 체인을 SPY 단위로 바꿔 더한 것입니다. IV 방향과 기간구조는 SPY 30일·90일 IV(앞뒤 두 만기 사이 총분산 보간)로 보고, 90일 IV는 SPY 전체 만기 데이터에서 따로 쌓습니다. VIX는 참고로만 표시합니다. 임계값은 모두 잠정치이고, 판단 틀은 "DexBoard 판단 틀과 예측 채점표" 문서를 따릅니다.
@@ -214,6 +216,15 @@ function _render() {
       closes: _closes, indexSyms: _indexSyms, strategyKey: s.key, strategyLabel: s.title,
       fitList: _fitList(idx).map(x => x.m),
       onPick: sym => { _subject = sym; _render(); panel.scrollTop = 0; window.scrollTo?.(0, 0); },
+    });
+  }
+
+  // 7. 이번 주 상승 후보 (매주 토요일 계산되는 주간 신호 기록)
+  const rise = document.getElementById('jd-rise-slot');
+  if (rise) {
+    fillRiseSection(rise, {
+      spotOf: sym => _metrics[sym]?.spot ?? null,
+      onPick: sym => { if (!_metrics[sym]) return; _subject = sym; _render(); panel.scrollTop = 0; window.scrollTo?.(0, 0); },
     });
   }
 }
