@@ -95,6 +95,7 @@ export function createMarketView(cfg) {
   // SPX 감마 분석의 행사가별 감마가 따라갈 만기 (SPY 만기 선택일 때만)
   function _syncGamma() {
     if (cfg.gamma && _symbol === 'SPY') setGammaExpiries(enabledExpiries(_expiryConfig));
+    if (cfg.onExpiriesApplied && _symbol) cfg.onExpiriesApplied(enabledExpiries(_expiryConfig));
   }
 
   // 다른 종목으로 바꿔 불러오기 (조회 탭)

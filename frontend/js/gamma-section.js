@@ -16,18 +16,17 @@ export { stackLabels };
 
 const STRIKE_RANGE = 0.05;   // 행사가별 감마: 현재가 ±5%
 
-let _el = null;
-let _mk = null;          // loadMarketContext() 결과
-let _m = null;           // 지수 분석 (텀스트럭처 포함, SPY 단위)
-let _ratio = 1;          // SPX ÷ SPY (SPX 데이터가 없으면 1)
-let _unit = 'SPX';
-let _sel = null;         // 마켓 탭에서 반영된 만기 날짜 배열 (null = 전부)
-let _loading = false;
-let _w = 0;              // 마지막으로 그린 폭 (px)
+// 섹션 하나의 상태. 마켓 탭(지수)은 'mk', 조회 탭(종목)은 'lk' 인스턴스를 쓴다
+function _newState(prefix, kind = 'index') {
+  return { prefix, kind, el: null, mk: null, m: null, ratio: 1, unit: 'SPX', sel: null, loading: false, w: 0,
+    strikeRows: [], dataNote: '' };
+}
+const _mkState = _newState('mk');
+const _states = new Set([_mkState]);
 
 // 차트를 섹션의 실제 폭으로 그린다 (SVG 좌표 1 = 1px). 고정 viewBox를 늘리면 넓은 화면에서 글씨가 커진다
-function _width() {
-  const w = Math.round((_el?.clientWidth ?? 0) - 32);   // 좌우 패딩 16px씩
+function _width(st) {
+  const w = Math.round((st.el?.clientWidth ?? 0) - 32);   // 좌우 패딩 16px씩
   return w > 200 ? w : 760;
 }
 let _resizeTimer = null;
@@ -35,48 +34,73 @@ if (typeof window !== 'undefined') {
   window.addEventListener('resize', () => {
     clearTimeout(_resizeTimer);
     _resizeTimer = setTimeout(() => {
-      if (_m && _el?.clientWidth && Math.abs(_width() - _w) > 24) _render();
+      for (const st of _states) if (st.m && st.el?.clientWidth && Math.abs(_width(st) - st.w) > 24) _render(st);
     }, 200);
   });
 }
 
 export function initGammaSection(el) {
-  _el = el;
-  if (!_el) return;
-  _el.innerHTML = `<div class="loading"><div class="spinner"></div>Loading…</div>`;
-  _bindPick();
-  _load();
+  const st = _mkState;
+  st.el = el;
+  if (!st.el) return;
+  st.el.innerHTML = `<div class="loading"><div class="spinner"></div>Loading…</div>`;
+  _bindPick(st);
+  _load(st);
 }
 
 export function refreshGammaSection() {
-  if (_el && !_loading) _load();
+  if (_mkState.el && !_mkState.loading) _load(_mkState);
 }
 
 // 마켓 탭 만기 선택이 바뀌면 행사가별 감마만 다시 그린다
-export function setGammaExpiries(dates) {
-  _sel = Array.isArray(dates) ? [...dates] : null;
-  const box = _el?.querySelector('#mk-gamma-strike');
-  if (box && _m) box.innerHTML = _renderStrike();
+export function setGammaExpiries(dates, st = _mkState) {
+  st.sel = Array.isArray(dates) ? [...dates] : null;
+  const box = st.el?.querySelector(`#${st.prefix}-gamma-strike`);
+  if (box && st.m) box.innerHTML = _renderStrike(st);
 }
 
-async function _load() {
-  _loading = true;
+// ── 조회 탭: 종목 하나의 감마 분석 (같은 그림, 종목 가격 단위) ─────
+//   t: 판단 엔진 모양 ticker (toJudgeTicker), ctxBase: loadMarketContext().ctxBase,
+//   closes: 종가 배열(숫자) | null, dataNote: 데이터 시각 설명
+const _lkState = _newState('lk', 'stock');
+_states.add(_lkState);
+export function renderStockGamma(el, t, ctxBase, closes, dataNote = '') {
+  const st = _lkState;
+  st.el = el;
+  if (!el) return null;
+  _bindPick(st);
+  try {
+    const m = analyze(t, { ...ctxBase, nowMs: Date.now(), closes: closes?.length ? closes : null }, { withTerm: true });
+    if (!m) throw new Error('감마 분석에 쓸 미결제약정이 부족합니다');
+    st.mk = { idxTicker: t, combo: null, comboNote: null, date: null };
+    st.m = m; st.ratio = 1; st.unit = t.symbol; st.dataNote = dataNote;
+    _render(st);
+    return m;
+  } catch (e) {
+    el.innerHTML = `<div class="jd-status jd-err" style="padding:12px 16px">감마 분석을 그리지 못했습니다: ${_esc(e.message)}</div>`;
+    return null;
+  }
+}
+export function setStockGammaExpiries(dates) { setGammaExpiries(dates, _lkState); }
+
+async function _load(st) {
+  st.loading = true;
   try {
     const mk = await loadMarketContext();
     const t = mk?.idxTicker;
     if (!t) throw new Error('지수 옵션 데이터가 없습니다');
     const m = analyze(t, { ...mk.ctxBase, nowMs: Date.now(), closes: mk.idxCloses?.length ? mk.idxCloses : null }, { withTerm: true });
     if (!m) throw new Error('지수 분석에 쓸 미결제약정이 부족합니다');
-    _mk = mk; _m = m;
+    st.mk = mk; st.m = m;
     const isCombo = t.symbol === COMBO_SYMBOL && mk.combo?.ratio > 0;
-    _ratio = isCombo ? mk.combo.ratio : 1;
-    _unit = isCombo ? 'SPX' : 'SPY';
-    _render();
+    st.ratio = isCombo ? mk.combo.ratio : 1;
+    st.unit = isCombo ? 'SPX' : 'SPY';
+    _render(st);
   } catch (e) {
     console.warn('[gamma] 불러오기 실패', e);
-    if (_el) _el.innerHTML = `<div class="jd-status jd-err" style="padding:12px 16px">감마 분석을 불러오지 못했습니다: ${_esc(e.message)}</div>`;
+    if (st.el) st.el.innerHTML = `<div class="jd-status jd-err" style="padding:12px 16px">감마 분석을 불러오지 못했습니다: ${_esc(e.message)}</div>`;
   } finally {
-    _loading = false;
+    st.loading = false;
   }
 }
 
@@ -92,23 +116,24 @@ export function toPriceUnits(m, k) {
   };
 }
 
-function _render() {
-  if (!_el || !_m) return;
-  const m = _m, v = toPriceUnits(m, _ratio);
-  _w = _width();
-  const combo = _mk.combo;
+function _render(st) {
+  if (!st.el || !st.m) return;
+  const m = st.m, v = toPriceUnits(m, st.ratio);
+  st.w = _width(st);
+  const combo = st.mk.combo;
+  const stock = st.kind === 'stock';
   const gexPos = m.gex >= 0;
   const notes = [
-    _unit !== 'SPX' ? (_mk.comboNote ?? 'SPX 데이터가 없어 SPY로 봤습니다.') : null,
+    !stock && st.unit !== 'SPX' ? (st.mk.comboNote ?? 'SPX 데이터가 없어 SPY로 봤습니다.') : null,
     !m.rv ? '종가를 못 받아 실현변동성은 비웠습니다.' : null,
   ].filter(Boolean);
 
-  _el.innerHTML = `
+  st.el.innerHTML = `
   <div style="padding:10px 16px 14px">
     <div style="font-size:12px;color:var(--text3);margin-bottom:8px">
-      ${_unit} ${_px(v.spot)} · 플립 ${v.flip ? _px(v.flip) : (m.flipSide === 'allPositive' ? '±12% 안 전부 양감마' : m.flipSide === 'allNegative' ? '±12% 안 전부 음감마' : '—')}
+      ${_esc(st.unit)} ${_px(v.spot)} · 플립 ${v.flip ? _px(v.flip) : (m.flipSide === 'allPositive' ? '±12% 안 전부 양감마' : m.flipSide === 'allNegative' ? '±12% 안 전부 음감마' : '—')}
       · 콜월 ${_px(v.callWall)} · 풋 OI 피크 ${_px(v.putPeak)}
-      · 데이터 ${_esc(combo?.spxDate ?? _mk.date ?? '—')} (하루 한 번 수집)
+      · ${stock ? _esc(st.dataNote || '조회 시점 데이터') : `데이터 ${_esc(combo?.spxDate ?? st.mk.date ?? '—')} (하루 한 번 수집)`}
     </div>
     ${notes.map(n => `<div class="jd-note" style="margin-bottom:8px">${_esc(n)}</div>`).join('')}
 
@@ -126,7 +151,7 @@ function _render() {
       <div class="metric">
         <div class="metric-label">실현변동성 21일</div>
         <div class="metric-value">${m.rv != null ? (m.rv * 100).toFixed(1) + '%' : '—'}</div>
-        <div class="metric-sub">SPY 종가 기준</div>
+        <div class="metric-sub">${stock ? _esc(st.unit) : 'SPY'} 종가 기준</div>
       </div>
       <div class="metric">
         <div class="metric-label">IV − 실현</div>
@@ -135,24 +160,23 @@ function _render() {
       </div>
     </div>
 
-    <div class="jd-sub-title" style="font-weight:600;margin:6px 0">감마 텀스트럭처 (0~60일 만기 전부)</div>
-    ${renderTermBlock(v, { width: _w })}
+    <div class="jd-sub-title" style="font-weight:600;margin:6px 0">감마 텀스트럭처 (${stock ? "조회한 만기 전부, 120일까지" : "0~60일 만기 전부"})</div>
+    ${renderTermBlock(v, { width: st.w })}
 
     <div class="jd-sub-title" style="font-weight:600;margin:14px 0 6px">행사가별 감마</div>
-    <div id="mk-gamma-strike">${_renderStrike()}</div>
+    <div id="${st.prefix}-gamma-strike">${_renderStrike(st)}</div>
 
     <div class="jd-sub-title" style="font-weight:600;margin:14px 0 6px">가격별 GEX와 플립</div>
-    ${renderProfileBlock(v, { width: _w })}
+    ${renderProfileBlock(v, { width: st.w })}
 
     <div class="jd-hint">
-      ${_unit === 'SPX' ? `SPX 옵션을 SPY 단위로 바꿔 SPY 옵션과 합친 뒤(미결제약정의 약 ${Math.round((combo?.spxOiShare ?? 0) * 100)}%가 SPX), 가격만 SPX로 다시 바꿔 보여 줍니다(SPX ÷ SPY = ${_ratio.toFixed(2)}). 판단 탭 지수 국면과 같은 숫자입니다.` : ''}
+      ${st.unit === 'SPX' ? `SPX 옵션을 SPY 단위로 바꿔 SPY 옵션과 합친 뒤(미결제약정의 약 ${Math.round((combo?.spxOiShare ?? 0) * 100)}%가 SPX), 가격만 SPX로 다시 바꿔 보여 줍니다(SPX ÷ SPY = ${st.ratio.toFixed(2)}). 판단 탭 지수 국면과 같은 숫자입니다.` : ''}
       GEX는 현재가 1% 움직임당 딜러 델타 변화($), 딜러는 콜 롱·풋 숏으로 가정합니다.
     </div>
   </div>`;
 }
 
 // ── 행사가별 감마 막대 ─────────────────────────────────────────
-let _strikeRows = [];    // 지금 그린 행사가 행 (누르거나 올렸을 때 값 보여 주기용, SPX 단위 strike 포함)
 
 // 순감마 숫자 라벨 고르기 (좁은 화면에서 겹치지 않게)
 //   |순감마|가 큰 행사가부터 놓고, 같은 쪽(양수=막대 위, 음수=막대 아래)에 이미 놓은 라벨과
@@ -170,22 +194,22 @@ export function pickNetLabels(items, { minAbs = 0, pad = 3 } = {}) {
   return out;
 }
 
-function _renderStrike() {
-  const m = _m, k = _ratio;
-  const t = _mk.idxTicker;
+function _renderStrike(st) {
+  const m = st.m, k = st.ratio;
+  const t = st.mk.idxTicker;
   const have = new Set((t.expiries ?? []).map(e => e.expiry_date));
-  const chosen = _sel ? _sel.filter(d => have.has(d)) : null;
+  const chosen = st.sel ? st.sel.filter(d => have.has(d)) : null;
   const sel = chosen ? new Set(chosen) : null;
   const legs = buildLegs(t.expiries, Date.now());
   const S = m.spot;
   const rows = strikeGamma(S, legs, { expiries: sel })
     .filter(r => Math.abs(r.strike - S) / S <= STRIKE_RANGE && (r.call || r.put));
-  _strikeRows = rows.map(r => ({ ...r, k: r.strike * k }));
-  const selText = !_sel ? `0~60일 만기 전부 (${have.size}개)`
-    : `마켓 탭에서 고른 만기 ${_sel.length}개 중 데이터가 있는 ${chosen.length}개`;
+  st.strikeRows = rows.map(r => ({ ...r, k: r.strike * k }));
+  const selText = !st.sel ? `${st.kind === 'stock' ? '만기' : '0~60일 만기'} 전부 (${have.size}개)`
+    : `${st.kind === 'stock' ? '조회 탭' : '마켓 탭'}에서 고른 만기 ${st.sel.length}개 중 데이터가 있는 ${chosen.length}개`;
   if (!rows.length) return `<div class="jd-status">${selText}: 현재가 ±${STRIKE_RANGE * 100}% 안에 감마가 없습니다.</div>`;
 
-  const W = _w || _width(), H = 250, L = 60, R = 12, Tp = 8, B = 44;
+  const W = st.w || _width(st), H = 250, L = 60, R = 12, Tp = 8, B = 44;
   const xs = rows.map(r => r.strike * k);
   const xmin = Math.min(...xs, S * k * (1 - STRIKE_RANGE)), xmax = Math.max(...xs, S * k * (1 + STRIKE_RANGE));
   const maxAbs = Math.max(1e-9, ...rows.flatMap(r => [Math.abs(r.call), Math.abs(r.put), Math.abs(r.net)]));
@@ -218,7 +242,7 @@ function _renderStrike() {
   const hitW = Math.max(bw, slot);
   const hits = rows.map((r, i) => {
     const cx = x(r.strike * k);
-    return `<rect data-sgi="${i}" x="${(cx - hitW / 2).toFixed(1)}" y="${Tp}" width="${hitW.toFixed(1)}" height="${H - Tp - B}" fill="transparent" style="cursor:pointer"><title>${_pickText(_strikeRows[i])}</title></rect>`;
+    return `<rect data-sgi="${i}" x="${(cx - hitW / 2).toFixed(1)}" y="${Tp}" width="${hitW.toFixed(1)}" height="${H - Tp - B}" fill="transparent" style="cursor:pointer"><title>${_pickText(st, st.strikeRows[i])}</title></rect>`;
   }).join('');
 
   const v = toPriceUnits(m, k);
@@ -250,27 +274,27 @@ function _renderStrike() {
     ${labels}
     ${hits}
   </svg>
-  <div id="mk-gamma-pick" style="font-size:12px;color:var(--text2);min-height:16px;margin-top:2px">막대를 누르거나 마우스를 올리면 그 행사가 값이 여기 나옵니다.</div>
-  <div class="jd-hint">행사가마다 걸린 GEX(현재가 1% 움직임당)입니다. 양수가 큰 행사가 근처에서는 딜러 헤지가 가격을 붙잡고, 음수가 큰 곳에서는 움직임을 키웁니다. 숫자는 순감마이고, 화면이 좁아 겹치는 작은 값은 생략합니다. ${_unit === 'SPX' ? `SPX 행사가로 표시했고, SPY와 합치면서 약 ${Math.round(_ratio)}포인트 간격으로 묶였습니다.` : ''}</div>`;
+  <div id="${st.prefix}-gamma-pick" style="font-size:12px;color:var(--text2);min-height:16px;margin-top:2px">막대를 누르거나 마우스를 올리면 그 행사가 값이 여기 나옵니다.</div>
+  <div class="jd-hint">행사가마다 걸린 GEX(현재가 1% 움직임당)입니다. 양수가 큰 행사가 근처에서는 딜러 헤지가 가격을 붙잡고, 음수가 큰 곳에서는 움직임을 키웁니다. 숫자는 순감마이고, 화면이 좁아 겹치는 작은 값은 생략합니다. ${st.unit === 'SPX' ? `SPX 행사가로 표시했고, SPY와 합치면서 약 ${Math.round(st.ratio)}포인트 간격으로 묶였습니다.` : ''}</div>`;
 }
 
-function _pickText(r) {
+function _pickText(st, r) {
   if (!r) return '';
-  return `${_unit} ${_num(r.k)} · 순감마 ${_m$(r.net)} (콜 ${_m$(r.call)}, 풋 ${_m$(r.put)})`;
+  return `${st.unit} ${_num(r.k)} · 순감마 ${_m$(r.net)} (콜 ${_m$(r.call)}, 풋 ${_m$(r.put)})`;
 }
 
 // 막대 누르기·마우스 올리기 → 아래 한 줄에 값 (섹션에 한 번만 건다)
-function _bindPick() {
-  if (!_el || _el._sgBound) return;
-  _el._sgBound = true;
+function _bindPick(st) {
+  if (!st.el || st.el._sgBound) return;
+  st.el._sgBound = true;
   const show = (e) => {
     const h = e.target?.closest?.('[data-sgi]');
     if (!h) return;
-    const out = _el.querySelector('#mk-gamma-pick');
-    if (out) out.textContent = _pickText(_strikeRows[+h.dataset.sgi]);
+    const out = st.el.querySelector(`#${st.prefix}-gamma-pick`);
+    if (out) out.textContent = _pickText(st, st.strikeRows[+h.dataset.sgi]);
   };
-  _el.addEventListener('click', show);
-  _el.addEventListener('mouseover', show);
+  st.el.addEventListener('click', show);
+  st.el.addEventListener('mouseover', show);
 }
 
 // ── 포맷 ─────────────────────────────────────────────────────────

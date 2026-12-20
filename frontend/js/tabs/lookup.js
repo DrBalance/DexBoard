@@ -11,6 +11,10 @@
 import { CF_API } from '../config.js';
 import { createMarketView } from './market.js';
 import { renderStockScenario } from '../stock-scenario.js';
+import { renderStockGamma, setStockGammaExpiries } from '../gamma-section.js';
+import { loadMarketContext } from './judge.js';
+import { toJudgeTicker } from './stock-judge.js';
+import { makeContext } from '../judge-engine.js';
 
 const SYMBOL_RE = /^[A-Z][A-Z0-9]{0,5}([.\-][A-Z])?$/;
 const LAST_KEY  = 'dexboard:lookup:last';
@@ -127,6 +131,7 @@ export function initLookup() {
       return r;
     },
     onError: (msg) => _setStatus(msg, 'error'),
+    onExpiriesApplied: (dates) => setStockGammaExpiries(dates),   // 행사가별 감마가 만기 선택을 따른다
   });
   _view.init();
 
@@ -156,7 +161,10 @@ export function initLookup() {
 
   // 결과 직후 처리 (stale 안내)
   _afterLoad = (sym) => {
-    if (lastBody) renderStockScenario(_el('lk-scenario'), lastBody, sym);
+    if (lastBody) {
+      _renderLookupGamma(lastBody, sym);
+      renderStockScenario(_el('lk-scenario'), lastBody, sym);
+    }
     if (lastBody?.stale && lastBody.refresh_error?.error) {
       _setStatus(`${sym}: 새로 받지 못해 이전 결과를 보여 드립니다 — ${lastBody.refresh_error.error}`, 'warn');
     }
@@ -196,6 +204,21 @@ async function _pollQuote({ force = false } = {}) {
 }
 
 let _afterLoad = () => {};
+
+// 감마 분석 (종목): 시장 기준(IV 방향 등)이 있어야 국면 카드가 맞게 나온다
+async function _renderLookupGamma(body, sym) {
+  const el = _el('lk-gamma');
+  if (!el) return;
+  const title = _el('lk-gamma-title');
+  if (title) title.textContent = sym;
+  el.innerHTML = `<div class="loading"><div class="spinner"></div>Loading…</div>`;
+  const mk = await loadMarketContext().catch(() => null);
+  if (_view?.getSymbol() !== sym) return;
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+  const base = mk?.ctxBase ?? makeContext({ nowMs: Date.now(), today, vixNow: null, vixHist: [] });
+  const closes = (body.closes ?? []).map(r => r.close).filter(v => v > 0);
+  renderStockGamma(el, toJudgeTicker(sym, body.spot, body.expirations), base, closes, describeFreshness(body));
+}
 
 async function _lookup(raw, opts = {}) {
   const sym = normalizeSymbol(raw);
