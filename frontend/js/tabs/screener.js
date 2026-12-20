@@ -12,7 +12,7 @@
 import { state } from '../state.js';
 import { CF_API, RAILWAY_URL, CRON_SECRET } from '../config.js';
 import { fmt } from '../fmt.js';
-import { drillTo } from './structure.js';
+import { openLookupSymbol } from './lookup.js';
 import { goToTab } from '../tabs.js';
 
 // ── 내부 상태
@@ -773,10 +773,10 @@ function renderTable(filter = 'all') {
   });
 
   tableWrap.querySelectorAll('.sc-drill-btn').forEach(btn => {
-    btn.addEventListener('click', e => { e.stopPropagation(); drillToStructure(btn.dataset.sym); });
+    btn.addEventListener('click', e => { e.stopPropagation(); drillToLookup(btn.dataset.sym); });
   });
   tableWrap.querySelectorAll('.sc-row').forEach(row => {
-    row.addEventListener('click', () => drillToStructure(row.dataset.sym));
+    row.addEventListener('click', () => drillToLookup(row.dataset.sym));
   });
 
   updateSortIndicators();
@@ -1034,7 +1034,7 @@ function buildRollupSparkline(events) {
         <button class="sc-heatmap-btn" data-sym="${r.symbol}" data-strike="${r.target_strike ?? ''}" title="콜월 히트맵">▦</button>
       </td>
       <td>
-        <button class="sc-drill-btn" data-sym="${r.symbol}" title="Structure 탭에서 분석">▶</button>
+        <button class="sc-drill-btn" data-sym="${r.symbol}" title="조회 탭에서 분석">▶</button>
       </td>
       <td style="padding:6px 10px;vertical-align:middle">${buildRollupSparkline(rollupMap[r.symbol])}</td>
     </tr>
@@ -1342,9 +1342,11 @@ function showCallWallHeatmap(symbol, targetStrike, triggerEl) {
 // ============================================
 // 드릴다운
 // ============================================
-function drillToStructure(symbol) {
-  goToTab('structure');
-  setTimeout(() => drillTo(symbol), 50);
+// Structure 탭은 화면에서 뺐다 (2026-12-20). 종목을 누르면 조회 탭으로 간다
+function drillToLookup(symbol) {
+  openLookupSymbol(symbol);          // 조회 탭이 아직 안 열렸으면 그 종목으로 처음 열리게
+  goToTab('lookup');
+  setTimeout(() => openLookupSymbol(symbol), 50);
 }
 
 // ============================================
