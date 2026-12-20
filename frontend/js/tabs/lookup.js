@@ -112,6 +112,18 @@ async function _fetchLookup(symbol, { refresh = false } = {}) {
 }
 
 // ── 공개 API ──────────────────────────────────────────────
+// 다른 탭(Screener)에서 종목을 넘겨 조회 탭을 연다
+//   아직 안 열렸으면 마지막 종목으로 기록해 두고(initLookup이 그 종목으로 연다), 받는 중이면 끝난 뒤 연다
+let _pendingSym = null;
+export function openLookupSymbol(raw) {
+  const sym = normalizeSymbol(raw);
+  if (!sym) return;
+  if (!_view) { try { localStorage.setItem(LAST_KEY, sym); } catch (_) {} return; }
+  if (_busy) { if (_el('lk-input')?.value !== sym) _pendingSym = sym; return; }
+  if (_view.getSymbol() === sym && _el('lk-body')?.style.display !== 'none') return;
+  _lookup(sym);
+}
+
 export function initLookup() {
   let lastBody = null;
 
@@ -254,6 +266,7 @@ async function _lookup(raw, opts = {}) {
     _el('lk-body').style.display = 'none';
     _el('lookup-ts').textContent = '—';
   }
+  if (_pendingSym) { const p = _pendingSym; _pendingSym = null; if (p !== sym) _lookup(p); }
 }
 
 function _setStatus(msg, kind = 'info') {
