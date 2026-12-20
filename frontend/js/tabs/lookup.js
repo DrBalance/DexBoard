@@ -10,6 +10,7 @@
 
 import { CF_API } from '../config.js';
 import { createMarketView } from './market.js';
+import { renderStockScenario } from '../stock-scenario.js';
 
 const SYMBOL_RE = /^[A-Z][A-Z0-9]{0,5}([.\-][A-Z])?$/;
 const LAST_KEY  = 'dexboard:lookup:last';
@@ -155,6 +156,7 @@ export function initLookup() {
 
   // 결과 직후 처리 (stale 안내)
   _afterLoad = (sym) => {
+    if (lastBody) renderStockScenario(_el('lk-scenario'), lastBody, sym);
     if (lastBody?.stale && lastBody.refresh_error?.error) {
       _setStatus(`${sym}: 새로 받지 못해 이전 결과를 보여 드립니다 — ${lastBody.refresh_error.error}`, 'warn');
     }

@@ -2,6 +2,7 @@
 import {
   monthlyOpex, vixExpiry, monthCalendar, activeMonth, phaseOf, monthEndScenario,
   weekEnd, weekStart, tradingDaysLeft, weeklyCard, weeklyProgress, isTradingDay, addDays,
+  GATE, avgDollarVolume, pickStockExpiries, expiryGate, sessionLeftFrac, zeroDteLevels,
 } from './scenario-engine.js';
 
 let passed = 0, failed = 0;
@@ -107,6 +108,42 @@ assert('남은 거래일: 월요일 4일, 마감 뒤면 3일', tradingDaysLeft('
   assert('주간: VIX 하루 +2.5 → 전환, 플립 아래 이틀 → 전환', bad.switchVix === '2026-12-21' && bad.switchFlip === '2026-12-22');
 }
 assert('휴장일 판정', !isTradingDay('2026-12-25') && isTradingDay('2026-12-24') && addDays('2026-12-31', 1) === '2027-01-01');
+
+console.log('\n[종목] 만기 고르기·거래 기준');
+{
+  const ex = Object.fromEntries(['2026-12-21', '2026-12-24', '2027-01-15', '2027-01-22', '2027-02-19'].map(d => [d, {}]));
+  const p = pickStockExpiries(ex, '2026-12-21');
+  assert('월요일 장중: 0DTE 12/21, 주간 12/24, 월간은 12월 만기가 지나 1/15', p.zero === '2026-12-21' && p.weekly === '2026-12-24' && p.monthly === '2027-01-15', JSON.stringify(p));
+  const sat = pickStockExpiries(ex, '2026-12-19');
+  assert('토요일: 0DTE 없음, 주간은 다음 주 12/24', sat.zero === null && sat.weekly === '2026-12-24');
+  const fri = pickStockExpiries({ '2027-01-08': {}, '2027-01-15': {} }, '2027-01-08');
+  assert('금요일 장중: 그날 만기는 0DTE로만, 주간 없음', fri.zero === '2027-01-08' && fri.weekly === null);
+  const mon = pickStockExpiries({ '2027-01-15': {} }, '2027-01-11');
+  assert('월물 주: 금요일 만기는 월간으로, 주간 없음', mon.weekly === null && mon.monthly === '2027-01-15');
+}
+{
+  const closes = Array.from({ length: 20 }, (_, i) => ({ date: `2026-12-${String(i + 1).padStart(2, '0')}`, close: 100, volume: 1e6 }));
+  assert('20일 평균 거래대금 = 1억 달러', avgDollarVolume(closes) === 1e8);
+  assert('거래량이 모자라면 null', avgDollarVolume(closes.slice(0, 5)) === null);
+}
+{
+  const NOW = Date.UTC(2026, 11, 21, 14, 35);
+  const mk = (oi, vol) => { const strikes = []; for (let k = 90; k <= 110; k++) strikes.push({ strike: k, call_oi: oi, put_oi: oi, callVolume: vol, putVolume: vol, avg_iv: 0.4 }); return strikes; };
+  const busy = { atm_iv: 0.4, atm_spread_pct: 0.03, strikes: mk(2000, 1500) };
+  const g = expiryGate('weekly', '2026-12-24', busy, 100, 4, 5e7, NOW);
+  assert('주간 통과: 범위 안 OI·스프레드·행사가 수·헤지 규모', g.pass === true, JSON.stringify(g.checks.map(c => [c.key, c.pass, c.text])));
+  const thin = { atm_iv: 0.4, atm_spread_pct: 0.12, strikes: mk(100, 10) };
+  const h = expiryGate('weekly', '2026-12-24', thin, 100, 4, 5e7, NOW);
+  assert('주간 미달: OI·스프레드·행사가 수 모두 걸림', h.pass === false && ['oi', 'spread', 'strikes'].every(k => h.checks.find(c => c.key === k).pass === false));
+  const z = expiryGate('0dte', '2026-12-21', { ...busy, strikes: mk(3000, 200) }, 100, sessionLeftFrac('2026-12-21', NOW), 5e7, NOW);
+  assert('0DTE: 거래량 2만 미달이면 탈락', z.pass === false && z.checks.find(c => c.key === 'vol').pass === false);
+  const noQ = expiryGate('weekly', '2026-12-24', { ...busy, atm_spread_pct: null }, 100, 4, 5e7, NOW);
+  assert('호가가 없으면 스프레드는 판정하지 않음 (통과 막지 않음)', noQ.pass === true && noQ.checks.find(c => c.key === 'spread').pass === null);
+  assert('장 시작 5분 뒤 남은 장 비율 ≈ 0.99', Math.abs(sessionLeftFrac('2026-12-21', NOW) - (6.5 - 5 / 60) / 6.5) < 1e-9);
+  const strikes = []; for (let k = 90; k <= 110; k++) strikes.push({ strike: k, call_oi: k === 102 ? 50000 : 1000, put_oi: k === 98 ? 60000 : 1000, avg_iv: 0.4 });
+  const lv = zeroDteLevels({ spot_price: 100, expiries: [{ expiry_date: '2026-12-21', atm_iv: 0.4, strikes }] }, '2026-12-21', NOW);
+  assert('종목 0DTE 목표 (범위 ±2.5% 안): 위 102, 아래 98', lv.upper?.strike === 102 && lv.lower?.strike === 98, `${lv.upper?.strike} ${lv.lower?.strike}`);
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

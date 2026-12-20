@@ -301,3 +301,125 @@ export function weeklyProgress(card, rows) {
     complete: !!(last && last.date === card.end),
   };
 }
+
+// ─── 종목 (조회 탭) ──────────────────────────────────────────────
+// 만기마다 따로 판정해 통과한 것만 카드로 보여 준다 (2026-12-20 원장님 확인)
+//   1. 만기가 있음: 0DTE = 오늘 만기, 주간 = 이번 주 마지막 거래일 만기(월물 아님), 월간 = 이번 달 월물
+//   2. 1σ 범위 안 거래: OI 0DTE 2만·주간 1만·월간 2만 계약 이상, 0DTE는 오늘 거래량 2만 이상,
+//      ATM 호가 스프레드 0DTE 10%·나머지 5% 이하, OI 500 이상 행사가 5개 이상
+//   3. 헤지 규모: 1% 움직일 때 그 만기 딜러 헤지(총 감마) ≥ 20일 평균 거래대금의 2%
+//   처음 2주(showFailedUntil 전)는 떨어진 만기도 수치를 보여 준다
+export const GATE = {
+  '0dte':  { oi: 20000, vol: 20000, spread: 0.10 },
+  weekly:  { oi: 10000, spread: 0.05 },
+  monthly: { oi: 20000, spread: 0.05 },
+  strikeOi: 500, strikeCount: 5, gexAdvPct: 0.02, advDays: 20,
+  showFailedUntil: '2027-01-04',
+};
+
+// 20일 평균 거래대금 ($). closes: [{date, close, volume}]
+export function avgDollarVolume(closes, n = GATE.advDays) {
+  const rows = (closes ?? []).filter(r => r?.close > 0 && r?.volume > 0).slice(-n);
+  if (rows.length < Math.min(10, n)) return null;
+  return rows.reduce((a, r) => a + r.close * r.volume, 0) / rows.length;
+}
+
+// 조회 응답 expirations(객체) → 볼 만기 날짜
+//   주말·마지막 거래일 마감 뒤에는 주간을 다음 주로
+export function pickStockExpiries(expirations, today, { afterClose = false } = {}) {
+  const dates = Object.keys(expirations ?? {}).sort();
+  const has = d => dates.includes(d);
+  const zero = isTradingDay(today) && !afterClose && has(today) ? today : null;
+  const weekOver = !isTradingDay(today) ? (today > weekEnd(today) || weekStart(today) > today)
+    : (today === weekEnd(today) && afterClose);
+  const wDay = weekOver ? nextTradingDay(today) : today;
+  const wEnd = weekEnd(wDay);
+  const cal = activeMonth(today);
+  const isMonthly = d => d === monthlyOpex(Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1);
+  // 이번 주 마지막 거래일 만기가 정석. 없으면 그 주 안의 마지막 만기 (오늘 0DTE와 같으면 0DTE로만)
+  const inWeek = dates.filter(d => d >= wDay && d <= wEnd && !isMonthly(d) && d !== zero);
+  const weekly = inWeek.length ? inWeek[inWeek.length - 1] : null;
+  // 월간: 그달 월물. 만기가 지나 월말 구간이면 다음 달 월물 체인으로 거래 수준을 본다
+  const y = Number(cal.opex.slice(0, 4)), m0 = Number(cal.opex.slice(5, 7)) - 1;
+  const nextOpex = monthlyOpex(m0 === 11 ? y + 1 : y, (m0 + 1) % 12);
+  const monthly = has(cal.opex) && cal.opex >= today ? cal.opex : has(nextOpex) ? nextOpex : null;
+  return { zero, weekly, monthly, wDay, cal };
+}
+
+function _sum(arr, f) { return arr.reduce((a, x) => a + (f(x) || 0), 0); }
+
+// 만기 하나 판정
+//   exp: 조회 응답 expirations[date] ({strikes, atm_iv, atm_spread_pct}), n: 남은 거래일(0DTE는 남은 장 비율)
+export function expiryGate(kind, date, exp, spot, n, adv, nowMs) {
+  const g = GATE[kind];
+  const iv = exp?.atm_iv;
+  const strikes = exp?.strikes ?? [];
+  if (!g || !(spot > 0) || !(iv > 0) || !strikes.length) {
+    return { kind, date, pass: false, checks: [{ key: 'data', label: '데이터', pass: false, text: 'IV나 행사가가 없음' }] };
+  }
+  const sigmaPct = iv * Math.sqrt(Math.max(n, 0.05) / 252);
+  const lo = spot * (1 - sigmaPct), hi = spot * (1 + sigmaPct);
+  const inBand = strikes.filter(s => s.strike >= lo && s.strike <= hi);
+  const oiOf = s => (s.call_oi ?? s.callOI ?? 0) + (s.put_oi ?? s.putOI ?? 0);
+  const oi = _sum(inBand, oiOf);
+  const vol = _sum(inBand, s => (s.callVolume ?? 0) + (s.putVolume ?? 0));
+  const busy = inBand.filter(s => oiOf(s) >= GATE.strikeOi).length;
+  const spread = exp.atm_spread_pct ?? null;
+  // 총 감마: 콜·풋 OI 모두 (딜러 방향과 상관없이 헤지 규모)
+  const T = Math.max((expiryCloseMsLocal(date) - nowMs) / (365 * 86400000), 1 / (365 * 24 * 4));
+  let gross = 0;
+  for (const s of strikes) {
+    const ivk = s.avg_iv ?? s.call_iv ?? s.put_iv ?? iv;
+    const gr = bsGreeks(spot, s.strike, T * 365, ivk);
+    gross += oiOf(s) * gr.gamma;
+  }
+  const grossUsd = gross * 100 * spot * spot * 0.01;
+  const ratio = adv > 0 ? grossUsd / adv : null;
+  const k = n => n >= 10000 ? `${+(n / 10000).toFixed(1)}만` : Math.round(n).toLocaleString('en-US');
+  const checks = [
+    { key: 'oi', label: '범위 안 OI', pass: oi >= g.oi, text: `${k(oi)}계약 (기준 ${k(g.oi)})` },
+    ...(g.vol ? [{ key: 'vol', label: '오늘 거래량', pass: vol >= g.vol, text: `${k(vol)}계약 (기준 ${k(g.vol)})` }] : []),
+    { key: 'spread', label: 'ATM 스프레드', pass: spread == null ? null : spread <= g.spread,
+      text: spread == null ? '호가 없음 (다시 받으면 생김)' : `${(spread * 100).toFixed(1)}% (기준 ${(g.spread * 100).toFixed(0)}% 이하)` },
+    { key: 'strikes', label: `OI ${GATE.strikeOi} 이상 행사가`, pass: busy >= GATE.strikeCount, text: `${busy}개 (기준 ${GATE.strikeCount}개)` },
+    { key: 'gex', label: '헤지 규모 ÷ 거래대금', pass: ratio == null ? null : ratio >= GATE.gexAdvPct,
+      text: ratio == null ? '거래대금 없음' : `${(ratio * 100).toFixed(2)}% (기준 ${(GATE.gexAdvPct * 100).toFixed(0)}%)` },
+  ];
+  const pass = checks.every(c => c.pass !== false) && checks.find(c => c.key === 'oi').pass === true;
+  return { kind, date, pass, checks, sigmaPct, band: { lo, hi }, oi, vol, spread, ratio, grossUsd };
+}
+
+function expiryCloseMsLocal(date) {
+  const [y, m, d] = date.split('-').map(Number);
+  const nth = (mon, n) => { let c = 0; for (let day = 1; day <= 31; day++) { const dt = new Date(Date.UTC(y, mon, day)); if (dt.getUTCMonth() !== mon) break; if (dt.getUTCDay() === 0 && ++c === n) return day; } return null; };
+  const md = m * 100 + d;
+  const dst = md >= 300 + nth(2, 2) && md < 1100 + nth(10, 1);
+  return Date.UTC(y, m - 1, d, 16 + (dst ? 4 : 5));
+}
+
+// 남은 장 비율 (0DTE 범위용). 장 전이면 1, 마감이면 0
+export function sessionLeftFrac(date, nowMs) {
+  const close = expiryCloseMsLocal(date);
+  return Math.min(1, Math.max(0, (close - nowMs) / (6.5 * 3600000)));
+}
+
+// 종목 0DTE: 조회 시점 범위·위아래 목표·피닝 (채점 없음)
+//   t: 판단 엔진 모양 ticker (toJudgeTicker), date: 오늘 만기
+export function zeroDteLevels(t, date, nowMs) {
+  const S = t?.spot_price;
+  const e = (t?.expiries ?? []).find(x => x.expiry_date === date);
+  if (!(S > 0) || !e || !(e.atm_iv > 0)) return null;
+  const frac = Math.max(sessionLeftFrac(date, nowMs), 0.05);
+  const sigmaPct = e.atm_iv * Math.sqrt(frac / 252);
+  const lo = S * (1 - sigmaPct), hi = S * (1 + sigmaPct);
+  const rows = weeklyFlows([e], S, nowMs, date).filter(r => r.strike >= lo && r.strike <= hi);
+  const maxAbs = arr => arr.reduce((b, r) => (!b || Math.abs(r.vannaM) > Math.abs(b.vannaM) ? r : b), null);
+  const up = maxAbs(rows.filter(r => r.strike > S)), dn = maxAbs(rows.filter(r => r.strike < S));
+  let pin = null;
+  for (const r of rows) if (r.gexM > 0 && (!pin || r.gexM > pin.gexM)) pin = r;
+  const near = rows.filter(r => Math.abs(r.strike - S) <= S * sigmaPct * 0.25);
+  const nearGex = near.reduce((a, r) => a + r.gexM, 0);
+  const tgt = r => r ? { strike: r.strike, vannaM: +r.vannaM.toFixed(2) } : null;
+  return { date, spot: S, atmIv: e.atm_iv, sigmaPct, band: { lo, hi }, upper: tgt(up), lower: tgt(dn),
+    pin: pin && nearGex >= 0 ? { strike: pin.strike, gexM: +pin.gexM.toFixed(2) } : null, noPin: !pin || nearGex < 0 };
+}
