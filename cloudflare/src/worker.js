@@ -162,8 +162,9 @@ export default {
       const body = await request.json();
       const { date, kind, fix, ...payload } = body ?? {};
       // kind: 0dte | weekly | monthly (지수), 종목은 weekly:NVDA 처럼 뒤에 티커
-      if (!date || !/^(0dte|weekly|monthly)(:[A-Z][A-Z0-9.\-]{0,7})?$/.test(kind ?? "")) {
-        return json({ error: "date, kind(0dte|weekly|monthly[:SYMBOL]) 필수" }, 400, corsHeaders);
+      //       판단 탭 스캔 주간 채점은 scan:gap(VIX 갭) · scan:strategy(기존 종목 스캔)
+      if (!date || !/^((0dte|weekly|monthly)(:[A-Z][A-Z0-9.\-]{0,7})?|scan:(gap|strategy))$/.test(kind ?? "")) {
+        return json({ error: "date, kind(0dte|weekly|monthly[:SYMBOL]|scan:gap|scan:strategy) 필수" }, 400, corsHeaders);
       }
       await ensureScenarioTable(env);
       const verb = fix ? "INSERT OR IGNORE" : "INSERT OR REPLACE";
@@ -171,6 +172,17 @@ export default {
         `${verb} INTO scenario_log (date, kind, payload, saved_at) VALUES (?,?,?,?)`
       ).bind(date, kind, JSON.stringify(payload), new Date().toISOString()).run();
       return json({ ok: true, date, kind, changed: r?.meta?.changes ?? null }, 200, corsHeaders);
+    }
+
+    // ── GET /api/v2/iv-daily?days=60 ────────────────────────────
+    // 판단 탭 VIX 갭 스캔용: 종목별 하루 IV 요약(30일 IV·가장 가까운 만기 IV·스큐·가격)과 VIX 종가
+    if (request.method === "GET" && path === "/api/v2/iv-daily") {
+      try {
+        const data = await handleIvDailyGet(env, url);
+        return json(data, 200, { ...corsHeaders, "Cache-Control": "public, max-age=600" });
+      } catch (err) {
+        return json({ items: {}, vix: [], error: err.message }, 500, corsHeaders);
+      }
     }
 
     // ── GET /api/v2/spy-daily?days=70 ───────────────────────────
@@ -1008,7 +1020,11 @@ export default {
           histSpot, updated_at ?? new Date().toISOString()
         ));
         await env.DB.batch([deleteStmt, ...insertStmts, ...histInsertStmts]);
-        return json({ ok: true, inserted: rows.length }, 200, corsHeaders);
+        // VIX 갭 스캔용 하루 요약 (1년 보관). 실패해도 수집은 성공으로 둔다
+        let ivDaily = false;
+        try { ivDaily = await saveIvDaily(env, ticker, etDate, rows, histSpot); }
+        catch (e) { console.warn('[iv_daily] 저장 실패', ticker, e.message); }
+        return json({ ok: true, inserted: rows.length, iv_daily: ivDaily }, 200, corsHeaders);
       } catch (err) {
         return json({ ok: false, error: err.message }, 500, corsHeaders);
       }
@@ -1298,16 +1314,20 @@ export default {
 
     // ── POST /d1/hist-retention ───────────────────────────────────
     // 90일 초과 daily_screener_hist 행 삭제. Railway 일일 크론에서 호출.
+    // 지우기 전에 iv_daily(종목별 하루 IV 요약, 1년 보관)에 빠진 날을 채운다
     if (request.method === "POST" && path === "/d1/hist-retention") {
       const secret = request.headers.get("x-cron-secret");
       if (env.CRON_SECRET && secret !== env.CRON_SECRET) {
         return json({ error: "Unauthorized" }, 401, corsHeaders);
       }
       try {
+        let ivDaily = null;
+        try { ivDaily = await backfillIvDaily(env); }
+        catch (e) { ivDaily = { error: e.message }; }
         const result = await env.DB.prepare(
           "DELETE FROM daily_screener_hist WHERE date < date('now', '-90 days')"
         ).run();
-        return json({ ok: true, deleted: result.meta?.changes ?? 0 }, 200, corsHeaders);
+        return json({ ok: true, deleted: result.meta?.changes ?? 0, iv_daily: ivDaily }, 200, corsHeaders);
       } catch (err) {
         return json({ ok: false, error: err.message }, 500, corsHeaders);
       }
@@ -2129,6 +2149,7 @@ function json(data, status = 200, extraHeaders = {}) {
 
 // 조회 탭 라우트 (파일 끝에 둔 import도 모듈 시작 때 먼저 읽힌다)
 import { handleLookup, isLookupPath } from './lookup.js';
+import { saveIvDaily, backfillIvDaily, handleIvDailyGet } from './iv-daily.js';
 
 // scenario_log 테이블 (없으면 만든다). 시나리오 카드와 채점 기록
 let _scenarioTableReady = false;

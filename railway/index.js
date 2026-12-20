@@ -1511,10 +1511,10 @@ async function runCollect(symbols, date) {
       const retRes = await fetch(`${CF_WORKER_URL}/d1/hist-retention`, {
         method:  'POST',
         headers: { 'x-cron-secret': CRON_SECRET },
-        signal:  AbortSignal.timeout(10000),
+        signal:  AbortSignal.timeout(60000),   // 지우기 전에 iv_daily(1년 보관 IV 요약)를 채워서 조금 걸린다
       });
       const retData = await retRes.json();
-      console.log(`[Screener] hist-retention 완료 — 삭제 ${retData.deleted ?? 0}행`);
+      console.log(`[Screener] hist-retention 완료 — 삭제 ${retData.deleted ?? 0}행, iv_daily ${JSON.stringify(retData.iv_daily ?? null)}`);
     } catch (e) {
       console.warn('[Screener] hist-retention 실패 (계속 진행):', e.message);
     }

@@ -17,6 +17,7 @@ import {
   analyze, makeContext, scanScore, STRATEGIES, JUDGE_THRESHOLDS,
   constantMaturityIv, marketIvInfo, combineIndexChains, COMBO_SYMBOL,
 } from '../judge-engine.js';
+import { fillGapSection } from '../gap-section.js';
 
 let _data = null;
 let _closes = {};
@@ -187,6 +188,7 @@ function _render() {
     ${subj ? _renderSubject(subj, idx) : '<div class="jd-status">데이터가 있는 종목이 없습니다.</div>'}
 
     ${!_subject && idx ? _renderScan(idx) : ''}
+    ${!_subject && idx ? '<div id="jd-gap-slot"></div>' : ''}
 
     <div class="jd-foot">
       옵션 데이터는 하루 한 번 수집한 0~60일 만기 체인입니다. 지수(SPX+SPY)는 SPX 체인을 SPY 단위로 바꿔 더한 것입니다. IV 방향과 기간구조는 SPY 30일·90일 IV(앞뒤 두 만기 사이 총분산 보간)로 보고, 90일 IV는 SPY 전체 만기 데이터에서 따로 쌓습니다. VIX는 참고로만 표시합니다. 임계값은 모두 잠정치이고, 판단 틀은 "DexBoard 판단 틀과 예측 채점표" 문서를 따릅니다.
@@ -201,6 +203,27 @@ function _render() {
   panel.querySelectorAll('[data-sym]').forEach(r => r.addEventListener('click', () => {
     _subject = r.dataset.sym; _render(); panel.scrollTop = 0; window.scrollTo?.(0, 0);
   }));
+
+  // 6. VIX 갭 스캔 (기존 종목 스캔과 나란히, 따로 불러와서 채움)
+  const slot = document.getElementById('jd-gap-slot');
+  if (slot && idx) {
+    const v = _ctxBase?.iv ?? _ctxBase?.vix ?? null;
+    const s = STRATEGIES[idx.regime.key];
+    fillGapSection(slot, {
+      indexGex: idx.gex, ivChg5d: v?.chg5d ?? null, ivLabel: _ctxBase?.iv ? 'SPY 30일 IV' : 'VIX',
+      closes: _closes, indexSyms: _indexSyms, strategyKey: s.key, strategyLabel: s.title,
+      fitList: _fitList(idx).map(x => x.m),
+      onPick: sym => { _subject = sym; _render(); panel.scrollTop = 0; window.scrollTo?.(0, 0); },
+    });
+  }
+}
+
+// 지금 전략에 맞는 종목 (점수 순) — 5번 종목 스캔과 주간 채점이 같이 쓴다
+function _fitList(idx) {
+  const s = STRATEGIES[idx.regime.key];
+  return Object.values(_metrics).filter(m => !_isIndex(m))
+    .map(m => ({ m, sc: scanScore(m, s.key, idx.regime.key) }))
+    .filter(x => x.sc.fit).sort((a, b) => b.sc.score - a.sc.score);
 }
 
 // 시장 기준 한 줄: SPY IV 30·90일, VIX(참고), 월간 만기
