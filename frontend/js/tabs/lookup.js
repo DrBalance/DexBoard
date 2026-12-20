@@ -11,6 +11,7 @@
 import { CF_API } from '../config.js';
 import { createMarketView } from './market.js';
 import { renderStockScenario } from '../stock-scenario.js';
+import { renderIvStructure } from '../iv-structure.js';
 import { renderStockGamma, setStockGammaExpiries } from '../gamma-section.js';
 import { loadMarketContext } from './judge.js';
 import { toJudgeTicker } from './stock-judge.js';
@@ -163,6 +164,8 @@ export function initLookup() {
   _afterLoad = (sym) => {
     if (lastBody) {
       _renderLookupGamma(lastBody, sym);
+      const ivt = _el('lk-iv-title'); if (ivt) ivt.textContent = sym;
+      renderIvStructure(_el('lk-iv'), lastBody, sym);
       renderStockScenario(_el('lk-scenario'), lastBody, sym);
     }
     if (lastBody?.stale && lastBody.refresh_error?.error) {
