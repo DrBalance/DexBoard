@@ -130,7 +130,7 @@ export default {
       return json(data, 200, corsHeaders);
     }
 
-    // ── GET /api/scenario-log?kind=0dte|weekly|monthly&limit=20 ──
+    // ── GET /api/scenario-log?kind=0dte|weekly|monthly[:SYMBOL]&limit=20 ──
     // 시나리오 카드·채점 기록 (최근 것부터). 읽기 전용
     if (request.method === "GET" && path === "/api/scenario-log") {
       const kind  = url.searchParams.get("kind") ?? "0dte";
@@ -161,8 +161,9 @@ export default {
       }
       const body = await request.json();
       const { date, kind, fix, ...payload } = body ?? {};
-      if (!date || !["0dte", "weekly", "monthly"].includes(kind)) {
-        return json({ error: "date, kind(0dte|weekly|monthly) 필수" }, 400, corsHeaders);
+      // kind: 0dte | weekly | monthly (지수), 종목은 weekly:NVDA 처럼 뒤에 티커
+      if (!date || !/^(0dte|weekly|monthly)(:[A-Z][A-Z0-9.\-]{0,7})?$/.test(kind ?? "")) {
+        return json({ error: "date, kind(0dte|weekly|monthly[:SYMBOL]) 필수" }, 400, corsHeaders);
       }
       await ensureScenarioTable(env);
       const verb = fix ? "INSERT OR IGNORE" : "INSERT OR REPLACE";

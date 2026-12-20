@@ -31,6 +31,20 @@ function chain(root, dates, strikes, { callOI = 100, putOI = 50, iv = 0.4 } = {}
   return out;
 }
 
+await t('ATM 호가 스프레드: 현재가에 가장 가까운 행사가의 콜·풋 (매도−매수)/중간값 평균, 호가 없으면 null', () => {
+  // ATM 200: 콜 1.90/2.10 (10%), 풋 2.85/3.15 (10%)
+  const rows = chain('XYZ', [d10], [190, 200, 210]).map(o => {
+    if (!o.option.endsWith('00200000')) return o;
+    const isCall = o.option.charAt(9) === 'C';
+    return isCall ? { ...o, bid: 1.9, ask: 2.1 } : { ...o, bid: 2.85, ask: 3.15 };
+  });
+  const ex = buildExpirations(rows, SPOT);
+  const sp = ex[d10].atm_spread_pct;
+  assert.ok(Math.abs(sp - 0.1) < 1e-4, `spread ${sp}`);
+  const noQuote = buildExpirations(chain('XYZ', [d10], [190, 200, 210]), SPOT);
+  assert.equal(noQuote[d10].atm_spread_pct, null);
+});
+
 await t('티커 정규화: 소문자·공백 허용, 이상한 값은 거부', () => {
   assert.equal(normalizeLookupSymbol(' nvda '), 'NVDA');
   assert.equal(normalizeLookupSymbol('brk.b'), 'BRK.B');

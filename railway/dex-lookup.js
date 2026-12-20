@@ -56,11 +56,23 @@ export function buildExpirations(options, spot, {
       callOI: 0, putOI: 0, callVolume: 0, putVolume: 0,
       iv: 0, ivCount: 0,
       callOpen: 0, putOpen: 0, callIv: 0, callIvN: 0, putIv: 0, putIvN: 0,
+      callBid: null, callAsk: null, putBid: null, putAsk: null,
     });
     const oiEff = oi > 0 ? oi : vol;
     if (type === 'C') { s.callOI += oiEff; s.callVolume += vol; s.callOpen += oi; s.callIv += o.iv; s.callIvN++; }
     else              { s.putOI  += oiEff; s.putVolume  += vol; s.putOpen  += oi; s.putIv  += o.iv; s.putIvN++;  }
     s.iv += o.iv; s.ivCount++;
+    // 호가 (시나리오 카드의 ATM 스프레드 기준용)
+    if (o.bid > 0 && o.ask > 0 && o.ask >= o.bid) {
+      if (type === 'C') { s.callBid = o.bid; s.callAsk = o.ask; } else { s.putBid = o.bid; s.putAsk = o.ask; }
+    }
+  }
+  const spreadOf = new Map();   // expiry|strike → [콜 스프레드, 풋 스프레드] (중간값 대비)
+  for (const [expiry, byStrike] of Object.entries(expiryMap)) {
+    for (const s of Object.values(byStrike)) {
+      const pct = (b, a) => (b > 0 && a > 0) ? (a - b) / ((a + b) / 2) : null;
+      spreadOf.set(`${expiry}|${s.strike}`, [pct(s.callBid, s.callAsk), pct(s.putBid, s.putAsk)]);
+    }
   }
 
   // 2. 그릭스 → strike별 DEX/GEX/Vanna/Charm (calculateAndStore와 같은 식)
@@ -107,6 +119,8 @@ export function buildExpirations(options, spot, {
     const otmCallIV = avg(strikes.filter(s => s.strike > spot && s.strike <= spot + band).map(s => s.avg_iv).filter(Boolean));
     const otmPutIV  = avg(strikes.filter(s => s.strike < spot && s.strike >= spot - band).map(s => s.avg_iv).filter(Boolean));
     const ivSkew = (atmIV && otmCallIV && otmPutIV) ? (otmCallIV - otmPutIV) / atmIV : null;
+    const sp = (spreadOf.get(`${expiry}|${atm?.strike}`) ?? []).filter(v => v != null);
+    const atmSpread = sp.length ? sp.reduce((a, b) => a + b, 0) / sp.length : null;
 
     expirations[expiry] = {
       strikes,
@@ -117,6 +131,7 @@ export function buildExpirations(options, spot, {
       otm_call_iv: r4(otmCallIV),
       otm_put_iv:  r4(otmPutIV),
       iv_skew:     r4(ivSkew),
+      atm_spread_pct: r4(atmSpread),   // ATM 콜·풋 (매도호가−매수호가)/중간값 평균
     };
   }
 
@@ -132,7 +147,7 @@ export function buildExpirations(options, spot, {
 export const LOOKUP_CLOSE_DAYS = 45;
 async function defaultFetchCloses(symbol) {
   const d = await fetchChartData(symbol, 'D');
-  return (d?.candles ?? []).map(c => ({ date: c.time, close: c.close }));
+  return (d?.candles ?? []).map(c => ({ date: c.time, close: c.close, volume: c.volume ?? null }));
 }
 
 export async function lookupSymbolDex(rawSymbol, { fetchChain = fetchOptionChain, fetchCloses = defaultFetchCloses } = {}) {

@@ -158,7 +158,7 @@ function _render(d) {
 }
 
 // ─── 주간 ────────────────────────────────────────────────────────
-function _weeklyHtml({ wCard: c, wPreview, wProg: p, weekly, ratio }) {
+function _weeklyHtml({ wCard: c, wPreview, wProg: p, weekly, ratio, label = '' }) {
   if (!c) return `<div class="sc-scen-title">주간</div><div class="sc-muted">지수 체인이 없어 주간 카드를 만들지 못했습니다.</div>`;
   const dir = c.base?.dir;
   const baseTgt = c.base?.kind === 'pin' ? c.pin?.strike : dir === 'up' ? c.upper?.strike : dir === 'down' ? c.lower?.strike : null;
@@ -178,8 +178,8 @@ function _weeklyHtml({ wCard: c, wPreview, wProg: p, weekly, ratio }) {
   const switched = sw.length > 0;
   const past = weekly.filter(x => x.score && x.date !== c.week).slice(0, 6);
   return `
-  <div class="sc-scen-title">주간 · ${mdw(c.week)} ~ ${mdw(c.end)}</div>
-  <div class="sc-meta">${wPreview ? '미리보기 (월요일 09:35 ET에 고정)' : `${mdw(c.fixedDay)} 고정`} · SPY ${c.spot0} · 주간 만기 IV ${(c.atmIv * 100).toFixed(1)}% · ${c.days}거래일</div>
+  <div class="sc-scen-title">${esc(label)}주간 · ${mdw(c.week)} ~ ${mdw(c.end)}</div>
+  <div class="sc-meta">${wPreview ? '미리보기 (월요일 09:35 ET에 고정)' : `${mdw(c.fixedDay)} 고정`} · ${esc(c.symbol ?? 'SPY')} ${c.spot0} · 주간 만기 IV ${(c.atmIv * 100).toFixed(1)}% · ${c.days}거래일</div>
   <div class="sc-grid">
     <div class="sc-box"><div class="sc-lab">1σ 범위</div><div class="sc-val">${c.band.lo.toFixed(1)} ~ ${c.band.hi.toFixed(1)}</div><div class="sc-sub">±${(c.sigmaPct * 100).toFixed(2)}%</div></div>
     <div class="sc-box${dir === 'up' ? ' sc-on' : ''}"><div class="sc-lab">위 목표 · IV 하락 때</div><div class="sc-val up">${_px(c.upper?.strike, ratio)}</div><div class="sc-sub">${c.upper ? `IV 1pt 하락 때 딜러 ${c.upper.vannaM >= 0 ? '매수' : '매도'} $${Math.abs(c.upper.vannaM)}M` : '범위 안에 없음'}</div></div>
@@ -189,11 +189,14 @@ function _weeklyHtml({ wCard: c, wPreview, wProg: p, weekly, ratio }) {
   <div class="sc-scen${switched ? '' : ' sc-on'}"><div class="sc-lab">기본 · ${esc(c.base?.why ?? '')}</div>${baseText}</div>
   <div class="sc-scen${switched ? ' sc-on' : ''}"><div class="sc-lab">대체</div>${altText}</div>
   <div class="sc-track">전환 조건: 종가가 플립 중립대 밖 반대쪽에서 이틀, 또는 VIX가 하루 2포인트 넘게 반대로 → ${switched ? `<b>전환 ${esc(sw.join(', '))}</b>` : '아직 없음'}</div>
-  ${p?.days ? `<div class="sc-track">이번 주 SPY 종가 ${pct(p.weekRet)} (${p.days}일) · 위 목표 ${p.hitUp == null ? '—' : p.hitUp ? '도달' : '미도달'} · 아래 목표 ${p.hitDown == null ? '—' : p.hitDown ? '도달' : '미도달'}${p.endVsPin != null ? ` · 금요일 종가 − 피닝 ${pts(p.endVsPin)}` : ''} (종가 기준)</div>` : ''}
+  ${p?.days ? `<div class="sc-track">이번 주 ${esc(c.symbol ?? 'SPY')} 종가 ${pct(p.weekRet)} (${p.days}일) · 위 목표 ${p.hitUp == null ? '—' : p.hitUp ? '도달' : '미도달'} · 아래 목표 ${p.hitDown == null ? '—' : p.hitDown ? '도달' : '미도달'}${p.endVsPin != null ? ` · 금요일 종가 − 피닝 ${pts(p.endVsPin)}` : ''} (종가 기준)</div>` : ''}
   ${past.length ? `<div class="sc-log"><div class="sc-lab">지난 주 채점</div><div class="jd-table-wrap"><table class="data-table sc-table"><thead><tr><th>주</th><th>기본</th><th>위 도달</th><th>아래 도달</th><th>전환</th><th>주간</th></tr></thead><tbody>
     ${past.map(x => `<tr><td>${md(x.date)}</td><td>${esc(_baseShort(x.card))}</td><td>${x.score.hitUp ? '○' : '×'}</td><td>${x.score.hitDown ? '○' : '×'}</td><td>${x.score.switchFlip || x.score.switchVix ? md(x.score.switchFlip ?? x.score.switchVix) : '—'}</td><td>${pct(x.score.weekRet, 1)}</td></tr>`).join('')}
   </tbody></table></div></div>` : ''}`;
 }
+// 조회 탭(종목)에서도 같은 그림을 쓴다
+export { _weeklyHtml as weeklyHtml, _monthlyHtml as monthlyHtml, _saveLog as saveScenarioLog, _getJson as getScenarioJson };
+
 function _baseShort(c) {
   const b = c?.base;
   if (!b) return '—';
@@ -203,7 +206,7 @@ function _baseShort(c) {
 }
 
 // ─── 월말 ────────────────────────────────────────────────────────
-function _monthlyHtml({ cal, mCard, mNow: r, monthly, ratio, today }) {
+function _monthlyHtml({ cal, mCard, mNow: r, monthly, ratio, label = '', statsNote = '' }) {
   const lv = mCard?.levels ?? null;
   const A = cal.type === 'A';
   const tags = [
@@ -220,21 +223,22 @@ function _monthlyHtml({ cal, mCard, mNow: r, monthly, ratio, today }) {
     ? `하락 신호가 나오면 만기 종가 ${mdw(cal.opex)}에 사서 월말 ${mdw(cal.last)}까지 반등을 봅니다. 만기 주 하락 뒤 반등 28/35, 1% 넘게 빠지면 15/17 (평균 +2.91%).`
     : `하락 신호가 나와도 만기 종가에 사지 않습니다 (반등 8/16, 평균 0%${cal.fomcAfter ? ', 만기 뒤 FOMC면 3/8' : ''}). ${mdw(cal.vix)} VIX 만기 뒤 VIX가 빠지는 걸 확인하고 들어갑니다.`;
   const sig = r.score.weekRet == null ? (r.phase === 'pre' ? '만기 주가 시작되면 판정합니다' : '종가가 아직 없습니다')
-    : `만기 주 SPY ${pct(r.score.weekRet)} · VIX ${pts(r.score.vixChg)} (기준 ${mdw(cal.refDay)} 종가) → ${r.decline ? `<b>하락 신호${r.byFlip && !r.byPrice ? ' (플립 중립대 아래)' : ''}</b>${r.strong ? ' · 반등 강' : ''}` : '하락 신호 없음'}`;
+    : `만기 주 ${esc(mCard?.symbol ?? 'SPY')} ${pct(r.score.weekRet)} · VIX ${pts(r.score.vixChg)} (기준 ${mdw(cal.refDay)} 종가) → ${r.decline ? `<b>하락 신호${r.byFlip && !r.byPrice ? ' (플립 중립대 아래)' : ''}</b>${r.strong ? ' · 반등 강' : ''}` : '하락 신호 없음'}`;
   let follow = '';
   if (A) {
     follow = r.aSwitch ? (r.aSwitch.kept ? `만기 뒤 VIX가 만기일 종가 아래로 내려옴 ${mdw(r.aSwitch.date)} → 반등 시나리오 유지` : `만기 뒤 3거래일 동안 VIX가 안 내려옴 ${mdw(r.aSwitch.date)} → 반등 시나리오 접음 (하락 쪽)`)
       : (r.phase === 'post' ? '만기 뒤 3거래일 안에 VIX가 만기일 종가 아래로 오는지 보는 중' : `전환: 만기 뒤 3거래일 안에 VIX가 ${mdw(cal.opex)} 종가 아래로 안 내려오면 반등을 접습니다`);
   } else {
-    follow = r.bEntry ? `VIX 만기 뒤 VIX 하락 확인 ${mdw(r.bEntry.date)} (SPY ${r.bEntry.close}) → 진입 자리` : `진입: ${mdw(cal.vix)} VIX 만기 뒤 VIX 종가가 그날보다 낮아지는 첫날`;
+    follow = r.bEntry ? `VIX 만기 뒤 VIX 하락 확인 ${mdw(r.bEntry.date)} (${esc(mCard?.symbol ?? 'SPY')} ${r.bEntry.close}) → 진입 자리` : `진입: ${mdw(cal.vix)} VIX 만기 뒤 VIX 종가가 그날보다 낮아지는 첫날`;
   }
   const sc = r.score;
   const scoreLine = sc.opexToEnd != null
     ? `만기 종가 → ${sc.complete ? '월말' : '오늘'} ${pct(sc.opexToEnd)} · 만기 뒤 첫 3거래일 ${pct(sc.first3)}${!A && r.bEntry ? ` · 진입 뒤 ${pct(sc.bEntryToEnd)}` : ''}` : '';
   const past = monthly.filter(x => x.score && x.date !== cal.weekMon).slice(0, 6);
   return `
-  <div class="sc-scen-title">월말 · ${esc(cal.month)} (만기 ${mdw(cal.opex)}, VIX 만기 ${mdw(cal.vix)}, 월말 ${mdw(cal.last)})</div>
+  <div class="sc-scen-title">${esc(label)}월말 · ${esc(cal.month)} (만기 ${mdw(cal.opex)}, VIX 만기 ${mdw(cal.vix)}, 월말 ${mdw(cal.last)})</div>
   <div class="sc-meta">${tags}</div>
+  ${statsNote ? `<div class="sc-meta">${esc(statsNote)}</div>` : ''}
   <div class="sc-meta">지금: ${esc(phaseKo)}${lv ? ` · 위 콜월 ${_px(lv.callWall, ratio)} · 아래 풋 OI 피크 ${_px(lv.putPeak, ratio)} · 플립 ${_px(lv.flip, ratio)} (${mdw(mCard.fixedDay)} 기준)` : ''}</div>
   <div class="sc-scen${r.scen === 'base' ? ' sc-on' : ''}"><div class="sc-lab">기본 · 하락 신호가 없으면 만기 주는 바나 지지</div>${baseText}</div>
   <div class="sc-scen${r.scen === 'alt' ? ' sc-on' : ''}"><div class="sc-lab">대체 · 하락 신호: 만기 주 종가가 전주 금요일보다 1% 넘게 낮고 VIX 상승 (또는 플립 중립대 아래)</div>${altText}</div>
