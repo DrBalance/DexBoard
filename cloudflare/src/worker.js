@@ -32,8 +32,12 @@
 //   POST /api/calculate       → Railway DEX 계산 프록시 (CORS 우회)
 //   POST /kv-write            → internal: Railway writes KV through here
 //   GET  /kv-read             → internal: Railway reads KV through here
+//
+// JUDGMENT (판단 틀 파라미터·채점·보정) — judgment.js 참고
+//   GET/POST /api/admin/judgment/*
 
 import { handleAdmin } from './admin.js';
+import { handleJudgment } from './judgment.js';
 
 // 기존 탭(레이더·스트럭처·스크리너)이 보는 최소 만기. 0~2DTE는 판단 탭(?near=1)만 본다.
 const SCREENER_MIN_DTE = 3;
@@ -487,6 +491,11 @@ export default {
         ORDER BY st.ticker
       `).all();
       return json({ symbols: rows.results ?? [] }, 200, corsHeaders);
+    }
+
+    // ── /api/admin/judgment/* (판단 파라미터·채점·보정) ──────────
+    if (path === "/api/admin/judgment" || path.startsWith("/api/admin/judgment/")) {
+      return handleJudgment(path, request, env);
     }
 
     // ── /api/admin/* ────────────────────────────────────────────
