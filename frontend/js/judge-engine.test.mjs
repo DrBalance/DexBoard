@@ -107,6 +107,11 @@ console.log('\n[텀스트럭처] 만기가 지나면 그 감마가 빠짐');
   assert('추이 문구: 음감마 해소', tr.afterNext.text.startsWith('음감마 해소'), tr.afterNext.text);
   const sh = rows[1].ownShare;
   assert('가까운 만기 감마 비중 0~1', sh > 0 && sh <= 1, String(sh));
+  const now = rows[0].gexAfter;
+  assert('순GEX 비중 = 그 만기 GEX ÷ 지금 순GEX', Math.abs(rows[1].netShare - rows[1].gexOwn / now) < 1e-12, String(rows[1].netShare));
+  assert('만기들 순GEX 비중 합 = 1 (시간 이동 없음)', Math.abs(rows[1].netShare + rows[2].netShare - 1) < 1e-9, String(rows[1].netShare + rows[2].netShare));
+  assert('총감마 비중 ≥ |순GEX 비중| × |순|/총', sh >= Math.abs(rows[1].gexOwn) / exposures(100, legs).gross - 1e-12);
+  assert('요약에 순GEX 비중·금액', tr.afterNext.netShare === rows[1].netShare && tr.afterNext.gexOwn === rows[1].gexOwn);
 }
 
 console.log('\n[변동성]');

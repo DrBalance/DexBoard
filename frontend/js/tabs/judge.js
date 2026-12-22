@@ -324,7 +324,7 @@ function _renderTerm(m, opts = {}) {
   if (rows.length < 2) return '<div class="jd-status">만기 데이터가 부족합니다.</div>';
   const tr = m.trend;
   const summary = [
-    tr?.afterNext ? `다음 만기 ${tr.afterNext.expiry.slice(5)} 뒤: <b>${_esc(tr.afterNext.text)}</b> (그 만기가 지금 감마의 ${Math.round((tr.afterNext.share ?? 0) * 100)}%)` : null,
+    tr?.afterNext ? `다음 만기 ${tr.afterNext.expiry.slice(5)} 뒤: <b>${_esc(tr.afterNext.text)}</b> (${_shareText(tr.afterNext)})` : null,
     tr?.afterMonthly && tr.afterMonthly.expiry !== tr?.afterNext?.expiry ? `월간 만기 ${tr.afterMonthly.expiry.slice(5)} 뒤: <b>${_esc(tr.afterMonthly.text)}</b>` : null,
   ].filter(Boolean);
 
@@ -332,19 +332,28 @@ function _renderTerm(m, opts = {}) {
   ${summary.length ? `<div class="jd-term-summary">${summary.map(s => `<div>${s}</div>`).join('')}</div>` : ''}
   ${_termSvg(rows, opts.width)}
   <div class="jd-table-wrap"><table class="data-table jd-table">
-    <thead><tr><th>시점</th><th>남은 시간</th><th>그 만기의 GEX</th><th>감마 비중</th><th>지난 뒤 남는 GEX</th><th>지난 뒤 플립</th><th>지난 뒤 참/일</th></tr></thead>
+    <thead><tr><th>시점</th><th>남은 시간</th><th>그 만기의 GEX</th><th>순GEX 비중 (총감마)</th><th>지난 뒤 남는 GEX</th><th>지난 뒤 플립</th><th>지난 뒤 참/일</th></tr></thead>
     <tbody>${rows.map(r => `<tr>
       <td>${r.key === 'now' ? '지금' : _esc(r.expiry) + ' 뒤'}</td>
       <td>${r.key === 'now' ? '—' : r.days < 1 ? `${(r.days * 24).toFixed(1)}시간` : `${r.days.toFixed(1)}일`}</td>
       <td class="${r.gexOwn == null ? '' : r.gexOwn >= 0 ? 'up' : 'down'}">${r.gexOwn == null ? '—' : _m(r.gexOwn)}</td>
-      <td>${r.ownShare == null ? '—' : Math.round(r.ownShare * 100) + '%'}</td>
+      <td>${r.key === 'now' ? '—' : `${_pctOrDash(r.netShare)} <span class="jd-muted">(${_pctOrDash(r.ownShare)})</span>`}</td>
       <td class="${r.gexAfter >= 0 ? 'up' : 'down'}">${_m(r.gexAfter)}</td>
       <td>${r.flipAfter ? _px(r.flipAfter) : r.flipSide === 'allPositive' ? '전부 양' : r.flipSide === 'allNegative' ? '전부 음' : '감마 없음'}</td>
       <td class="${r.charmAfter >= 0 ? 'up' : 'down'}">${_m(r.charmAfter)}</td>
     </tr>`).join('')}</tbody>
   </table></div>
-  <div class="jd-hint">오늘 미결제약정이 그대로라는 가정의 그림이라, 새 포지션이 들어오면 매일 다시 그려집니다. "지난 뒤" 값은 남은 만기들을 그 시점까지 시간이 흐른 상태로 다시 계산한 것이라 시간 감쇠(참)가 들어 있습니다. 참/일 양수 = 하루가 지날 때 딜러 매수.</div>`;
+  <div class="jd-hint">오늘 미결제약정이 그대로라는 가정의 그림이라, 새 포지션이 들어오면 매일 다시 그려집니다. "지난 뒤" 값은 남은 만기들을 그 시점까지 시간이 흐른 상태로 다시 계산한 것이라 시간 감쇠(참)가 들어 있습니다. 참/일 양수 = 하루가 지날 때 딜러 매수. 순GEX 비중 = 그 만기의 GEX ÷ 지금 순GEX(위 "축소·확대"와 같은 기준). 괄호 안 총감마 비중은 콜·풋 감마를 절대값으로 더해 비교한 값이라, 콜과 풋이 서로 상쇄되는 만기는 순GEX 비중과 크게 다를 수 있습니다.</div>`;
 }
+
+// 다음 만기 요약 괄호: 순GEX 금액과 비중, 총감마 기준 비중
+function _shareText(a) {
+  const own = a.gexOwn != null ? `그 만기 순GEX ${_m(a.gexOwn)}` : '그 만기';
+  const net = a.netShare != null ? ` = 지금 순GEX의 ${Math.round(a.netShare * 100)}%` : '';
+  const gross = a.share != null ? ` · 총감마 기준 ${Math.round(a.share * 100)}%` : '';
+  return own + net + gross;
+}
+function _pctOrDash(x) { return x == null || !Number.isFinite(x) ? '—' : `${Math.round(x * 100)}%`; }
 
 function _termSvg(rows, width) {
   const W = width > 0 ? width : 760, H = 220, L = 60, R = 12, Tp = 18, B = 34;
