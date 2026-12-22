@@ -240,7 +240,7 @@ export function termStructure(S0, legs, { maxRows = 20, withFlip = true } = {}) 
 
   const rows = [{
     key: 'now', expiry: null, days: 0,
-    gexOwn: null, ownShare: null,
+    gexOwn: null, ownShare: null, netShare: null,
     gexAfter: totalNow.gex, charmAfter: totalNow.charm1d,
     flipAfter: nowFlip.flip, flipSide: nowFlip.side,
   }];
@@ -253,7 +253,10 @@ export function termStructure(S0, legs, { maxRows = 20, withFlip = true } = {}) 
     const fl = withFlip && remaining.length ? findFlip(S0, remaining, tShift) : { flip: null, side: 'none' };
     rows.push({
       key: e.expiry, expiry: e.expiry, days: e.T * 365,
+      // ownShare: 총감마 기준 (콜·풋 감마 절대값 합 ÷ 지금 전체 절대값 합)
+      // netShare: 순GEX 기준 (그 만기 순GEX ÷ 지금 순GEX, 부호 포함). 지금 순GEX가 0이면 null
       gexOwn: own.gex, ownShare: own.gross / grossNow,
+      netShare: Math.abs(totalNow.gex) > 1e-9 ? own.gex / totalNow.gex : null,
       gexAfter: after.gex, charmAfter: after.charm1d,
       flipAfter: fl.flip, flipSide: fl.side,
     });
@@ -277,7 +280,8 @@ export function termTrend(rows, monthlyExpiry = null) {
     return `${word} 유지 (${ch >= 0 ? '+' : ''}${Math.round(ch * 100)}%)`;
   };
   return {
-    afterNext:    next ? { expiry: next.expiry, text: describe(now, next.gexAfter), share: next.ownShare } : null,
+    afterNext:    next ? { expiry: next.expiry, text: describe(now, next.gexAfter), share: next.ownShare,
+                           netShare: next.netShare ?? null, gexOwn: next.gexOwn ?? null } : null,
     afterMonthly: monthly ? { expiry: monthly.expiry, text: describe(now, monthly.gexAfter) } : null,
   };
 }
