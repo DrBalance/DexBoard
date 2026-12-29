@@ -70,7 +70,7 @@ export function summarizeIv(rows) {
   };
 }
 
-function _stmt(env, ticker, date, s, spot) {
+export function ivDailyStmt(env, ticker, date, s, spot) {
   return env.DB.prepare(`
     INSERT OR REPLACE INTO iv_daily (ticker, date, iv30, iv_front, front_dte, skew, spot)
     VALUES (?,?,?,?,?,?,?)
@@ -82,7 +82,7 @@ export async function saveIvDaily(env, ticker, date, rows, spot) {
   const s = summarizeIv(rows);
   if (!s) return false;
   await ensureIvDailyTable(env);
-  await _stmt(env, ticker, date, s, spot).run();
+  await ivDailyStmt(env, ticker, date, s, spot).run();
   return true;
 }
 
@@ -109,7 +109,7 @@ export async function backfillIvDaily(env, { maxDates = 30 } = {}) {   // 하루
     const stmts = [];
     for (const [ticker, x] of byTicker) {
       const s = summarizeIv(x.rows);
-      if (s) stmts.push(_stmt(env, ticker, date, s, x.spot));
+      if (s) stmts.push(ivDailyStmt(env, ticker, date, s, x.spot));
     }
     for (let i = 0; i < stmts.length; i += 200) await env.DB.batch(stmts.slice(i, i + 200));
     saved += stmts.length;

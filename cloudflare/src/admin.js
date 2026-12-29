@@ -4,6 +4,8 @@
 // worker.js에서 import해서 사용
 // ============================================
 
+import { handleIvFix } from './iv-fix.js';
+
 const YAHOO_BASE = 'https://query1.finance.yahoo.com/v8/finance/chart';
 
 // ── ETF 구성종목 정적 데이터 (2026-04-30 기준)
@@ -1293,6 +1295,16 @@ export async function handleAdmin(path, request, env) {
   // ── GET  /api/admin/stats
   if (path === '/api/admin/stats' && request.method === 'GET') {
     return handleStats(env);
+  }
+
+  // ── GET/POST /api/admin/iv-fix  절반으로 저장된 ATM IV 기록 점검·고치기·되돌리기 (iv-fix.js)
+  if (path === '/api/admin/iv-fix') {
+    try {
+      const out = await handleIvFix(env, new URL(request.url), request.method);
+      return json(out, out.error ? 400 : 200);
+    } catch (e) {
+      return json({ error: e.message }, 500);
+    }
   }
 
   // ════════════════════════════════════════

@@ -226,6 +226,7 @@ input[type=color]{width:32px;height:28px;border:1px solid var(--border);border-r
     <button class="tab-btn" onclick="switchTab('symbols')">📋 심볼 목록</button>
     <button class="tab-btn" onclick="switchTab('bbmap')">📈 BB 위치 맵</button>
     <button class="tab-btn" onclick="switchTab('watchlist')">⭐ Watchlist 스캔</button>
+    <button class="tab-btn" onclick="switchTab('ivfix')">🩹 IV 기록 정리</button>
   </div>
 
   <!-- ══════════════════════════════════════ -->
@@ -470,6 +471,29 @@ input[type=color]{width:32px;height:28px;border:1px solid var(--border);border-r
 
   </div>
 
+  <!-- ══════════════════════════════════════ -->
+  <!-- 탭5: 절반으로 저장된 ATM IV 기록 정리 (일회성) -->
+  <div id="tab-ivfix" class="tab-panel" style="display:none">
+    <div class="section">
+      <div class="section-title">🩹 절반으로 저장된 ATM IV 기록 정리</div>
+      <div class="add-form">
+        <div style="font-size:13px;color:var(--text2);margin-bottom:16px;line-height:1.7">
+          PR #35 이전에는 ATM 행사가에 콜·풋 IV 중 한쪽만 있으면 ATM IV가 절반으로, 스큐가 ±2로 저장됐습니다.<br>
+          만기별 90일 기록(daily_screener_hist)과 일별 IV 요약(iv_daily)에서 그런 행을 찾아 고칩니다.<br>
+          <strong>점검</strong>은 아무것도 바꾸지 않고 개수만 셉니다. <strong>고치기</strong>는 원래 값을 백업 표에 먼저 저장하고,
+          <strong>되돌리기</strong>는 백업 값으로 그대로 돌려놓습니다.
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <button class="btn btn-blue" id="ivfix-dry-btn" onclick="runIvFix('dry')">🔎 점검 (바꾸지 않음)</button>
+          <button class="btn btn-orange" id="ivfix-apply-btn" onclick="runIvFix('apply')">🩹 고치기</button>
+          <button class="btn btn-red btn-sm" id="ivfix-revert-btn" onclick="runIvFix('revert')">↩ 되돌리기</button>
+        </div>
+        <div class="form-msg" id="ivfix-msg" style="margin-top:10px"></div>
+        <pre id="ivfix-result" style="display:none;margin-top:10px;background:var(--bg3);padding:10px;border-radius:6px;font-size:12px;white-space:pre-wrap;color:var(--text2)"></pre>
+      </div>
+    </div>
+  </div>
+
 </div>
 
 <script>
@@ -525,7 +549,7 @@ async function reloadStats() {
 // 탭
 // ════════════════════════════════════════════
 function switchTab(name) {
-  const tabs = ['groups', 'symbols', 'bbmap', 'watchlist'];
+  const tabs = ['groups', 'symbols', 'bbmap', 'watchlist', 'ivfix'];
   document.querySelectorAll('.tab-btn').forEach((b, i) => {
     b.classList.toggle('active', tabs[i] === name);
   });
@@ -1204,6 +1228,55 @@ document.addEventListener('click', e => {
     document.querySelectorAll('.sym-dropdown').forEach(d => d.style.display='none');
   }
 });
+
+// ════════════════════════════════════════════
+// IV 기록 정리 (절반 ATM IV) — /api/admin/iv-fix, 날짜 몇 개씩 끝까지 반복
+// ════════════════════════════════════════════
+async function runIvFix(mode) {
+  const label = { dry: '점검', apply: '고치기', revert: '되돌리기' }[mode];
+  if (mode !== 'dry' && !confirm(`IV 기록 ${label}를 실행할까요?`)) return;
+  const msg = document.getElementById('ivfix-msg'), out = document.getElementById('ivfix-result');
+  const btns = ['ivfix-dry-btn', 'ivfix-apply-btn', 'ivfix-revert-btn'].map(id => document.getElementById(id));
+  btns.forEach(b => b.disabled = true);
+  msg.className = 'form-msg'; out.style.display = 'none';
+  const tot = { rows: 0, halved: 0, skew: 0, strike: 0, ambiguous: 0, already_fixed: 0, iv_daily: 0, reverted: 0 };
+  const byTicker = {}, samples = [];
+  let after = '', first = null, last = null;
+  try {
+    for (let i = 0; i < 200; i++) {
+      const d = await api(mode === 'dry' ? 'GET' : 'POST', `/api/admin/iv-fix?mode=${mode}&limit=3&after=${encodeURIComponent(after)}`);
+      if (d.error) throw new Error(d.error);
+      if (d.dates?.length) { first ??= d.dates[0]; last = d.dates[d.dates.length - 1]; }
+      if (mode === 'revert') { tot.reverted += d.rows ?? 0; tot.iv_daily += d.iv_daily ?? 0; }
+      else {
+        tot.rows += d.rows; tot.halved += d.halved; tot.ambiguous += d.ambiguous; tot.already_fixed += d.already_fixed;
+        tot.skew += d.by_reason?.skew ?? 0; tot.strike += d.by_reason?.strike ?? 0; tot.iv_daily += d.iv_daily_updated ?? 0;
+        for (const [k, v] of Object.entries(d.by_ticker ?? {})) byTicker[k] = (byTicker[k] ?? 0) + v;
+        for (const x of d.samples ?? []) if (samples.length < 8) samples.push(x);
+      }
+      msg.textContent = `${label} 진행 중… ${last ?? ''}`;
+      if (!d.next) break;
+      after = d.next;
+    }
+    const range = first ? `${first} ~ ${last}` : '기록 없음';
+    let text;
+    if (mode === 'revert') text = `기간: ${range}\n되돌린 만기 행: ${tot.reverted}\n되돌린 일별 요약: ${tot.iv_daily}`;
+    else {
+      const top = Object.entries(byTicker).sort((a, b) => b[1] - a[1]).slice(0, 15).map(([k, v]) => `${k} ${v}`).join(', ');
+      text = `기간: ${range}\n살펴본 만기 행: ${tot.rows}\n절반으로 저장된 행: ${tot.halved} (스큐 ±2로 찾음 ${tot.skew}, 행사가 IV로 찾음 ${tot.strike})\n`
+        + `애매해서 건드리지 않은 행: ${tot.ambiguous}\n이미 고친 행: ${tot.already_fixed}\n`
+        + (mode === 'apply' ? `다시 계산한 일별 요약: ${tot.iv_daily}\n` : '')
+        + `종목 수: ${Object.keys(byTicker).length}${top ? `\n많은 종목: ${top}` : ''}`
+        + (samples.length ? '\n\n예시 (종목 날짜 만기: 저장 값 → 고칠 값)\n' + samples.map(x => `${x.ticker} ${x.date} ${x.expiry_date}: ${x.old_atm_iv} → ${x.new_atm_iv}`).join('\n') : '');
+    }
+    out.textContent = text; out.style.display = 'block';
+    msg.className = 'form-msg ok'; msg.textContent = `${label} 끝`;
+  } catch (e) {
+    msg.className = 'form-msg err'; msg.textContent = `${label} 실패: ${e.message}${last ? ` (${last}까지 처리됨, 다시 누르면 이어서 진행)` : ''}`;
+  } finally {
+    btns.forEach(b => b.disabled = false);
+  }
+}
 </script>
 
 <!-- ── ETF → 그룹 만들기 모달 -->
