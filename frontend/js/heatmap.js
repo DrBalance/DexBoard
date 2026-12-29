@@ -24,6 +24,8 @@
 //   참↑  — D-Vanna 부호 전환 지점
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+import { levelDex } from './level-dex.js';
+
 // ── 레이아웃 상수 ─────────────────────────────────────────
 const COL_W      = 72;
 const LBL_W      = 38;
@@ -92,7 +94,7 @@ function _calcDGreeks(aggregated) {
   const slope5m  = _calcVixSlope(5);
   const hasVix   = _vixSeries.length >= 2;
 
-  const totalDex   = aggregated.reduce((s, r) => s + r.dex,   0);
+  const totalDex   = aggregated.reduce((s, r) => s + r.level_dex, 0);
   const totalVanna = aggregated.reduce((s, r) => s + r.vanna, 0);
   const isDexDom   = Math.abs(totalDex) > Math.abs(totalVanna) * 1.5;
 
@@ -100,7 +102,7 @@ function _calcDGreeks(aggregated) {
     let dVanna, dCharm;
     if (isDexDom) {
       // DEX 도미넌스: DEX 부호 기준
-      const sign = r.dex >= 0 ? 1 : -1;
+      const sign = r.level_dex >= 0 ? 1 : -1;
       dVanna = sign * Math.abs(r.vanna);
       dCharm = sign * Math.abs(r.charm);
     } else if (hasVix) {
@@ -214,8 +216,9 @@ function _aggregateStrikes(strikes) {
   const map = {};
   for (const row of strikes) {
     const k = row.strike;
-    if (!map[k]) map[k] = { strike: k, dex: 0, gex: 0, vanna: 0, charm: 0 };
+    if (!map[k]) map[k] = { strike: k, dex: 0, level_dex: 0, gex: 0, vanna: 0, charm: 0 };
     map[k].dex   += row.dex   || 0;
+    map[k].level_dex += levelDex(row);
     map[k].gex   += row.gex   || 0;
     map[k].vanna += row.vanna || 0;
     map[k].charm += row.charm || 0;
@@ -380,12 +383,12 @@ export function renderHeatmap(containerId, strikes, spotPrice) {
 
   // ── D·DEX 행 (DEX Dom 전용, DEX 값을 진하게) ──────────
   const dDexRow = isDexDom ? rows.map((s, i) => {
-    const c = s.dex > 0 ? 'rgba(34,197,94,1)' : s.dex < 0 ? 'rgba(239,68,68,1)' : 'var(--text2)';
+    const c = s.level_dex > 0 ? 'rgba(34,197,94,1)' : s.level_dex < 0 ? 'rgba(239,68,68,1)' : 'var(--text2)';
     return mkCell(i, 'ddex', ROW_H_DG,
       `font-size:13px;font-weight:700;color:${c};
        background:${i === spotIdx ? 'rgba(255,255,255,.06)' : 'transparent'};
        border-right:1px solid var(--border);`,
-      _fmtM(s.dex)
+      _fmtM(s.level_dex)
     );
   }).join('') : null;
 

@@ -106,7 +106,8 @@ await t('그릭스 식이 calculateAndStore와 같음 (DEX·GEX·Vanna·Charm, �
   const g = calcGreeks(SPOT, 200, ex[d40].dte, 0.5);
   const net = 300 - 100;
   const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} vs ${b}`);
-  close(s.dex,   (g.delta * 300 * 100 - g.delta * 100 * 100) / 1e6);
+  close(s.dex,       (g.delta * 300 + (g.delta - 1) * 100) * 100 / 1e6);   // 풋 델타 = N(d1) − 1
+  close(s.level_dex, g.delta * net * 100 / 1e6);                           // 벽·플립용 지표
   close(s.gex,   net * g.gamma * 100 * SPOT / 1e6);
   close(s.vanna, g.vanna * net * 100 * SPOT / 1e6);
   close(s.charm, g.charm * net * 100 / 1e6);

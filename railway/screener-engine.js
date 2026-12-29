@@ -183,6 +183,8 @@ function calcCallWall(rows, spot) {
   // 만기별 최대 콜 DEX 스트라이크 추출
   // rows[].dex 는 해당 만기 전체 합산값이고,
   // 스트라이크별 콜 DEX는 _strikeRows에 있음
+  // 벽 찾기는 level_dex(콜 델타 × 순 OI)로 한다. dex(실제 델타 합)는 현재가 위에서
+  // 내가격 풋 때문에 음수가 되어 벽 지표로 쓸 수 없다.
   const peakStrikes = [];
   const peakByExpiry = {};
 
@@ -195,9 +197,9 @@ function calcCallWall(rows, spot) {
 
     for (const s of strikeRows) {
       // 히트맵 _stExtractKeyLevels()와 동일: dex > 0 && strike > spot
-      if (s.dex == null || s.dex <= 0 || s.strike <= spot) continue;
-      if (s.dex > maxDex) {
-        maxDex    = s.dex;
+      if (s.level_dex == null || s.level_dex <= 0 || s.strike <= spot) continue;
+      if (s.level_dex > maxDex) {
+        maxDex    = s.level_dex;
         maxStrike = s.strike;
       }
     }
@@ -278,11 +280,11 @@ function calcSqueeze(rows, targetStrike) {
     let maxDexValue = 0;
 
     for (const s of strikeRows) {
-      if (s.dex == null || s.dex <= 0) continue;
-      if (s.dex > maxDex) {
-        maxDex      = s.dex;
+      if (s.level_dex == null || s.level_dex <= 0) continue;
+      if (s.level_dex > maxDex) {
+        maxDex      = s.level_dex;
         maxStrike   = s.strike;
-        maxDexValue = s.dex;
+        maxDexValue = s.level_dex;
       }
     }
 
@@ -316,7 +318,7 @@ function calcSqueeze(rows, targetStrike) {
     const monthlyStrikeRows = nextMonthlyRow._strikeRows ?? [];
     let monthlyPeakDex = 0;
     for (const s of monthlyStrikeRows) {
-      if (s.dex != null && s.dex > monthlyPeakDex) monthlyPeakDex = s.dex;
+      if (s.level_dex != null && s.level_dex > monthlyPeakDex) monthlyPeakDex = s.level_dex;
     }
 
     if (monthlyPeakDex > 0) {
@@ -389,6 +391,7 @@ export async function analyzeSymbol(symbol) {
           call_oi:    s.call_oi    ?? null,
           put_oi:     s.put_oi     ?? null,
           dex:        s.dex        ?? null,
+          level_dex:  s.level_dex  ?? null,
           gex:        s.gex        ?? null,
           vanna:      s.vanna      ?? null,
           charm:      s.charm      ?? null,

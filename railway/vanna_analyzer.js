@@ -124,6 +124,22 @@ return { delta, gamma, vanna, charm };
 }
 
 // ─────────────────────────────────────────────────────────────────
+// 행사가별 DEX 두 가지 (단위: 백만 주)
+//   dex       실제 옵션 델타 합. 콜 = N(d1), 풋 = N(d1) − 1.
+//             멀리 떨어진 외가격 풋은 0에 가깝다. 합계·만기별 DEX는 이 값을 쓴다.
+//   level_dex 콜 델타 × (콜 OI − 풋 OI). 델타 합이 아니라 벽(Call/Put Wall)·플립·
+//             스퀴즈를 찾는 순 미결제약정 지표다. 이 값을 더해서 DEX라고 부르면 안 된다.
+//             (예전에는 이 값이 dex로 저장됐다. 화면은 level_dex가 없으면 dex를 대신 쓴다)
+// callDelta: calcGreeks().delta = N(d1)
+// ─────────────────────────────────────────────────────────────────
+export function calcDex(callDelta, callOI, putOI) {
+  return (callDelta * callOI + (callDelta - 1) * putOI) * 100 / 1e6;
+}
+export function calcLevelDex(callDelta, callOI, putOI) {
+  return callDelta * (callOI - putOI) * 100 / 1e6;
+}
+
+// ─────────────────────────────────────────────────────────────────
 // Option string parser
 // ─────────────────────────────────────────────────────────────────
 export function parseOption(optionStr) {
@@ -368,12 +384,13 @@ if (!atmStrike) continue;
 
 const atmCallIV = atmStrike.callIVCount > 0 ? atmStrike.callIV / atmStrike.callIVCount : 0;
 const atmPutIV  = atmStrike.putIVCount  > 0 ? atmStrike.putIV  / atmStrike.putIVCount  : 0;
-const atmIV     = (atmCallIV + atmPutIV) / 2 || 0;
+// 콜·풋 중 한쪽 IV만 있으면 있는 쪽을 쓴다 (0과 평균하면 IV가 절반이 된다)
+const atmIV     = _strikeAvgIV(atmStrike);
 
 const callOI  = strikes.reduce((s, r) => s + r.callOI,  0);
 const putOI   = strikes.reduce((s, r) => s + r.putOI,   0);
 const totalOI = callOI + putOI;
-const ivSkew  = (atmIV > 0 && totalOI >= 1000) ? (atmCallIV - atmPutIV) / atmIV : 0;
+const ivSkew  = (atmCallIV > 0 && atmPutIV > 0 && totalOI >= 1000) ? (atmCallIV - atmPutIV) / atmIV : 0;
 
 const otmRange = spot * 0.05;
 const otmCallStrikes = strikes.filter(s => s.strike > spot && s.strike <= spot + otmRange);
@@ -405,7 +422,7 @@ const atmPutOI     = strikes
   .reduce((acc, s) => acc + s.putOI, 0);
 const atmPutRatio  = putOI > 0 ? atmPutOI / putOI : 0;
 
-let dex = 0, gex = 0, vanna = 0, charm = 0;
+let dex = 0, levelDex = 0, gex = 0, vanna = 0, charm = 0;
 
 for (const s of strikes) {
   const iv = _strikeAvgIV(s);
@@ -415,7 +432,8 @@ for (const s of strikes) {
   if (!g) continue;
 
   const netOI = s.callOI - s.putOI;
-  dex   += (g.delta * s.callOI * 100 - g.delta * s.putOI * 100) / 1e6;
+  dex      += calcDex(g.delta, s.callOI, s.putOI);
+  levelDex += calcLevelDex(g.delta, s.callOI, s.putOI);
   gex   += netOI * g.gamma * 100 * spot / 1e6;
   vanna += g.vanna * netOI * 100 * spot / 1e6;
   charm += g.charm * netOI * 100 / 1e6;
@@ -448,7 +466,8 @@ const strikeIVRows = strikes
     const dteG = dte === 0 ? 0.001 : dte;
     const g    = calcGreeks(spot, s.strike, dteG, avgIV);
     const netOI = s.callOI - s.putOI;
-    const sDex   = g ? +((g.delta * s.callOI * 100 - g.delta * s.putOI * 100) / 1e6).toFixed(6) : null;
+    const sDex   = g ? +calcDex(g.delta, s.callOI, s.putOI).toFixed(6) : null;
+    const sLevel = g ? +calcLevelDex(g.delta, s.callOI, s.putOI).toFixed(6) : null;
     const sGex   = g ? +(netOI * g.gamma * 100 * spot / 1e6).toFixed(6) : null;
     const sVanna = g ? +(g.vanna * netOI * 100 * spot / 1e6).toFixed(6) : null;
     const sCharm = g ? +(g.charm * netOI * 100 / 1e6).toFixed(6) : null;
@@ -462,6 +481,7 @@ const strikeIVRows = strikes
       call_oi:    s.callOI,
       put_oi:     s.putOI,
       dex:        sDex,
+      level_dex:  sLevel,
       gex:        sGex,
       vanna:      sVanna,
       charm:      sCharm,
@@ -486,6 +506,7 @@ results.push({
   otm_call_iv:      avgOTMCallIV > 0 ? +avgOTMCallIV.toFixed(4) : null,
   otm_put_iv:       avgOTMPutIV  > 0 ? +avgOTMPutIV.toFixed(4)  : null,
   dex:              +dex.toFixed(6),
+  level_dex:        +levelDex.toFixed(6),
   gex:              +gex.toFixed(6),
   vanna:            +vanna.toFixed(6),
   charm:            +charm.toFixed(6),
@@ -568,7 +589,7 @@ if (!valid.length) return null;
 // ── 필수 조건 1: Flip Zone 위 구조 ───────────────────────────────
 // GEX > 0 (딜러 Long Gamma) && DEX > 0 (딜러 net Long)
 // = 해당 만기에서 현재가가 Flip Zone 위에 있을 가능성
-const flipAboveCount = valid.filter(r => r.gex > 0 && r.dex > 0).length;
+const flipAboveCount = valid.filter(r => r.gex > 0 && (r.level_dex ?? r.dex) > 0).length;
 if (flipAboveCount === 0) return null;
 
 // ── 필수 조건 2: Call 스큐 양수 만기 수 ──────────────────────────
@@ -684,6 +705,7 @@ for (const r of rows) {
         call_oi:     s.call_oi,
         put_oi:      s.put_oi,
         dex:         s.dex,
+        level_dex:   s.level_dex,
         gex:         s.gex,
         vanna:       s.vanna,
         charm:       s.charm,
@@ -836,7 +858,8 @@ for (const s of Object.values(strikeMap)) {
     callVolume,
     putVolume,
     avg_iv: +iv.toFixed(4),
-    dex:   (greeks.delta * callOI * 100 - greeks.delta * putOI * 100) / 1e6,
+    dex:       calcDex(greeks.delta, callOI, putOI),
+    level_dex: calcLevelDex(greeks.delta, callOI, putOI),
     gex:   netOI * greeks.gamma * 100 * spot / 1e6,
     vanna: greeks.vanna * netOI * 100 * spot / 1e6,
     charm: greeks.charm * netOI * 100 / 1e6,
@@ -946,6 +969,7 @@ const newStrikes = zeroStrikes.map(s => {
     putOiOpen,   // 장 시작 대비 누적 증감 (계약수)
     avg_iv:      s.avg_iv,  // 행사가 IV (시나리오 카드가 실제 남은 시간으로 그릭스를 다시 계산)
     dex:         s.dex,
+    level_dex:   s.level_dex,
     gex:         s.gex,
     vanna:       s.vanna,
     charm:       s.charm,
