@@ -4,7 +4,8 @@ name: Backtest data export
 # 날짜·종목별 판단 값을 계산하고 backtest-data 브랜치의 latest/ 폴더에 저장한다.
 # 워커는 읽기만 한다 (공개 GET 엔드포인트).
 # 매주 토요일 01:00 UTC(한국 토요일 오전 10시, 미국 금요일 장 마감 뒤)에 자동으로 돌며
-# 주간 신호(weekly-signals.mjs)를 계산해 같은 곳에 함께 올린다.
+# 주간 신호(weekly-signals.mjs)와 지수 ETF 딜러 델타·만기 주 기록(index-flow.mjs)을
+# 계산해 같은 곳에 함께 올린다.
 
 on:
   schedule:
@@ -50,6 +51,7 @@ jobs:
           node frontend/js/judge-engine.test.mjs
           node scripts/backtest/features.test.mjs
           node scripts/backtest/weekly-signals.test.mjs
+          node scripts/backtest/index-flow.test.mjs
 
       - name: Export
         run: node scripts/backtest/export-history.mjs
@@ -74,6 +76,8 @@ jobs:
           elif [ -f "$PUB/latest/weekly-history.csv" ]; then
             cp "$PUB/latest"/weekly-*.csv "$GITHUB_WORKSPACE/$OUT_DIR"/
           fi
+          # 지수 ETF 딜러 델타·만기 주 기록: 지난 누적 기록과 합친다 (지수가 없는 실행이면 지난 기록 그대로)
+          node "$GITHUB_WORKSPACE/scripts/backtest/index-flow.mjs" "$GITHUB_WORKSPACE/$OUT_DIR" "$PUB/latest/index-history.csv"
           cd "$PUB"
           rm -rf latest
           mkdir -p latest
