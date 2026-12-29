@@ -11,7 +11,7 @@
 // ============================================
 
 import { fetchOptionChain } from './option-chain.js';
-import { calcGreeks, parseOption, calcFlipStrike, classifyExpiry } from './vanna_analyzer.js';
+import { calcGreeks, calcDex, calcLevelDex, parseOption, calcFlipStrike, classifyExpiry } from './vanna_analyzer.js';
 import { fetchChartData } from './chart-api.js';
 
 export const LOOKUP_MAX_DTE    = 120;   // Market 탭 그림은 최대 90일까지 본다
@@ -111,7 +111,8 @@ export function buildExpirations(options, spot, {
         call_oi: s.callOpen, put_oi: s.putOpen,
         call_iv: s.callIvN ? +(s.callIv / s.callIvN).toFixed(4) : null,
         put_iv:  s.putIvN  ? +(s.putIv  / s.putIvN).toFixed(4)  : null,
-        dex:   (greeks.delta * callOI * 100 - greeks.delta * putOI * 100) / 1e6,
+        dex:       calcDex(greeks.delta, callOI, putOI),
+        level_dex: calcLevelDex(greeks.delta, callOI, putOI),
         gex:   netOI * greeks.gamma * 100 * spot / 1e6,
         vanna: greeks.vanna * netOI * 100 * spot / 1e6,
         charm: greeks.charm * netOI * 100 / 1e6,

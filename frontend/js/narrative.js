@@ -12,6 +12,8 @@
 //   5. VOLD 방향 확인
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+import { levelDex } from './level-dex.js';
+
 // ── Flip Zone 계산 (DEX 부호 전환 구간) ──────────────────
 function findFlipZone(strikes) {
   if (!strikes || strikes.length < 2) return null;
@@ -21,7 +23,7 @@ function findFlipZone(strikes) {
   for (const row of strikes) {
     const k = row.strike;
     if (!map[k]) map[k] = 0;
-    map[k] += row.dex || 0;
+    map[k] += levelDex(row);
   }
 
   const sorted = Object.entries(map)

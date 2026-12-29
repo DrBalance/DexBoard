@@ -16,6 +16,7 @@
 
 import { bindToggle } from '../tabs.js';
 import { CF_API } from '../config.js';
+import { levelDex } from '../level-dex.js';
 import { renderHeatmap, updateHeatmapSpot } from '../heatmap.js';
 import { commitSelection, enabledExpiries, describeSelection } from '../expiry-select.js';
 import { calculateTermStructure, renderTermStructure, renderDexTermStructure, classifyExpiry, renderVannaDistChart } from '../options-charts.js';
@@ -290,14 +291,17 @@ export function createMarketView(cfg) {
         if (!strikeMap[s.strike]) {
           strikeMap[s.strike] = {
             strike: s.strike,
-            callDex: 0, putDex: 0, netDex: 0,
+            dex: 0,                              // 실제 델타 합 (Total DEX용)
+            callDex: 0, putDex: 0, netDex: 0,    // 레벨 지표 (벽·플립·히트맵용)
             gex: 0, vanna: 0, charm: 0,
           };
         }
         const e = strikeMap[s.strike];
-        e.callDex += s.dex > 0 ? s.dex * w : 0;
-        e.putDex  += s.dex < 0 ? s.dex * w : 0;
-        e.netDex  += s.dex * w;
+        const lv = levelDex(s);
+        e.dex     += (s.dex ?? 0) * w;
+        e.callDex += lv > 0 ? lv * w : 0;
+        e.putDex  += lv < 0 ? lv * w : 0;
+        e.netDex  += lv * w;
         e.gex     += s.gex   * w;
         e.vanna   += s.vanna * w;
         e.charm   += s.charm * w;
@@ -310,7 +314,7 @@ export function createMarketView(cfg) {
   // ── 메트릭 카드 ───────────────────────────────────────────
   function _renderMetrics(weighted) {
     const spot     = _spot;
-    const totalDex = weighted.reduce((a, s) => a + s.netDex, 0);
+    const totalDex = weighted.reduce((a, s) => a + s.dex, 0);
     _el('mk-dex').textContent = _fmtM(totalDex);
     _el('mk-dex').className   = 'metric-value ' + (totalDex >= 0 ? 'up' : 'down');
 
@@ -337,11 +341,11 @@ export function createMarketView(cfg) {
 
   // ── 만기별 키레벨 추출 헬퍼 ──────────────────────────────
   function _extractKeyLevels({ strikes, flip_strike }, spot) {
-    const above = strikes.filter(s => s.dex > 0 && s.strike > (spot || 0));
-    const M     = above.length ? above.reduce((a, b) => a.dex > b.dex ? a : b) : null;
+    const above = strikes.filter(s => levelDex(s) > 0 && s.strike > (spot || 0));
+    const M     = above.length ? above.reduce((a, b) => levelDex(a) > levelDex(b) ? a : b) : null;
 
-    const below = strikes.filter(s => s.dex < 0 && s.strike <= (spot || Infinity));
-    const m     = below.length ? below.reduce((a, b) => Math.abs(a.dex) > Math.abs(b.dex) ? a : b) : null;
+    const below = strikes.filter(s => levelDex(s) < 0 && s.strike <= (spot || Infinity));
+    const m     = below.length ? below.reduce((a, b) => Math.abs(levelDex(a)) > Math.abs(levelDex(b)) ? a : b) : null;
 
     const G = flip_strike ?? null;
 
@@ -397,7 +401,7 @@ export function createMarketView(cfg) {
     const maxVal = Math.max(
       ...Object.values(expirations)
         .flatMap(e => Array.isArray(e) ? e : (e.strikes ?? []))
-        .map(s => Math.abs(s.dex)),
+        .map(s => Math.abs(levelDex(s))),
       1
     );
     const maxSum = Math.max(...weighted.map(s => Math.abs(s.netDex)), 1);
@@ -531,7 +535,7 @@ export function createMarketView(cfg) {
         ctx.fillStyle = C_BORDER;
         ctx.fillRect(x+1, y+2, CELL_W-2, ROW_H-4);
         if (s) {
-          const dex = s.dex * cfg.weight;
+          const dex = levelDex(s) * cfg.weight;
           const intensity = Math.min(Math.abs(dex) / maxVal, 1);
           const c = dex >= 0 ? C_CALL : C_PUT;
           ctx.fillStyle = `rgba(${c.r},${c.g},${c.b},${(intensity*0.8+0.1).toFixed(2)})`;
@@ -548,7 +552,7 @@ export function createMarketView(cfg) {
     ctx.beginPath(); ctx.moveTo(0, sumY-4); ctx.lineTo(canvasW, sumY-4); ctx.stroke();
 
     // 합산 행
-    const weightedAsRaw = weighted.map(s => ({ strike: s.strike, dex: s.netDex }));
+    const weightedAsRaw = weighted.map(s => ({ strike: s.strike, level_dex: s.netDex }));
     const sumKl = _extractKeyLevels({ strikes: weightedAsRaw, flip_strike: null }, spot);
     ctx.fillStyle = 'rgba(255,255,255,0.03)';
     ctx.fillRect(0, sumY, canvasW, SUM_H);
@@ -715,10 +719,10 @@ export function createMarketView(cfg) {
     }
 
     // weighted 배열을 renderVannaDistChart 형식으로 변환
-    // netDex → dex, vanna/gex는 이미 동일 필드명
+    // netDex → level_dex, vanna/gex는 이미 동일 필드명
     const strikes = weighted.map(s => ({
       strike: s.strike,
-      dex:    s.netDex,
+      level_dex: s.netDex,
       vanna:  s.vanna,
       gex:    s.gex,
       avg_iv: null,   // 합산에는 없음 → 폴백 미사용
@@ -754,12 +758,10 @@ export function createMarketView(cfg) {
     const dte0Arr  = Array.isArray(dte0Raw)
       ? dte0Raw
       : (dte0Raw?.strikes ?? []);
-    const dte0 = dte0Arr.map(s => ({
-      strike: s.strike,
-      callDex: s.dex > 0 ? s.dex : 0,
-      putDex:  s.dex < 0 ? s.dex : 0,
-      netDex:  s.dex,
-    }));
+    const dte0 = dte0Arr.map(s => {
+      const lv = levelDex(s);
+      return { strike: s.strike, callDex: lv > 0 ? lv : 0, putDex: lv < 0 ? lv : 0, netDex: lv };
+    });
 
     const _extract = (strikes) => {
       const above = strikes.filter(s => s.strike > spot);

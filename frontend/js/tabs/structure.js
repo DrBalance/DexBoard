@@ -6,6 +6,7 @@
 import { state } from '../state.js';
 import { CF_API, RAILWAY_URL, CRON_SECRET } from '../config.js';
 import { fmt } from '../fmt.js';
+import { levelDex } from '../level-dex.js';
 import { renderVannaHeatmap } from '../heatmap.js';
 import {
   isMonthlyExpiry,
@@ -467,6 +468,7 @@ async function loadOneTime(ticker) {
         strikesExpirations[s.expiry_date].strikes.push({
           strike: s.strike,
           dex:    s.dex    ?? 0,
+          level_dex: levelDex(s),
           gex:    s.gex    ?? 0,
           vanna:  s.vanna  ?? 0,
           charm:  s.charm  ?? 0,
@@ -619,6 +621,7 @@ async function loadAndRenderCharts(symbol, scoreRow) {
         strikesExpirations[s.expiry_date].strikes.push({
           strike: s.strike,
           dex:    s.dex    ?? 0,
+          level_dex: levelDex(s),
           gex:    s.gex    ?? 0,
           vanna:  s.vanna  ?? 0,
           charm:  s.charm  ?? 0,
@@ -667,8 +670,8 @@ async function loadAndRenderCharts(symbol, scoreRow) {
           if (stored == null) continue;
           // 히트맵과 동일한 방식으로 해당 만기 최대 콜DEX 스트라이크 계산
           const expiryStrikes = strikesExpirations[row.expiry_date]?.strikes ?? [];
-          const above = expiryStrikes.filter(s => s.dex > 0);
-          const M = above.length ? above.reduce((a, b) => a.dex > b.dex ? a : b) : null;
+          const above = expiryStrikes.filter(s => levelDex(s) > 0);
+          const M = above.length ? above.reduce((a, b) => levelDex(a) > levelDex(b) ? a : b) : null;
           if (M && M.strike !== stored) {
             mismatches.push(`${row.expiry_date}: 저장=${stored} / 히트맵=${M.strike}`);
           }
@@ -1492,9 +1495,10 @@ function _stBuildWeighted(expirations) {
         strikeMap[s.strike] = { strike: s.strike, callDex: 0, putDex: 0, netDex: 0, gex: 0, vanna: 0, charm: 0 };
       }
       const e = strikeMap[s.strike];
-      e.callDex += s.dex > 0 ? s.dex * w : 0;
-      e.putDex  += s.dex < 0 ? s.dex * w : 0;
-      e.netDex  += s.dex   * w;
+      const lv = levelDex(s);   // 벽·플립·히트맵용 지표 (실제 델타 합이 아님)
+      e.callDex += lv > 0 ? lv * w : 0;
+      e.putDex  += lv < 0 ? lv * w : 0;
+      e.netDex  += lv * w;
       e.gex     += (s.gex   ?? 0) * w;
       e.vanna   += (s.vanna ?? 0) * w;
       e.charm   += (s.charm ?? 0) * w;
@@ -1505,10 +1509,10 @@ function _stBuildWeighted(expirations) {
 
 // ── Key Level 추출 ───────────────────────────────────────
 function _stExtractKeyLevels({ strikes, flip_strike }, spot) {
-  const above = strikes.filter(s => s.dex > 0 && s.strike > (spot || 0));
-  const M     = above.length ? above.reduce((a, b) => a.dex > b.dex ? a : b) : null;
-  const below = strikes.filter(s => s.dex < 0 && s.strike <= (spot || Infinity));
-  const m     = below.length ? below.reduce((a, b) => Math.abs(a.dex) > Math.abs(b.dex) ? a : b) : null;
+  const above = strikes.filter(s => levelDex(s) > 0 && s.strike > (spot || 0));
+  const M     = above.length ? above.reduce((a, b) => levelDex(a) > levelDex(b) ? a : b) : null;
+  const below = strikes.filter(s => levelDex(s) < 0 && s.strike <= (spot || Infinity));
+  const m     = below.length ? below.reduce((a, b) => Math.abs(levelDex(a)) > Math.abs(levelDex(b)) ? a : b) : null;
   return { M: M?.strike ?? null, m: m?.strike ?? null, G: flip_strike ?? null };
 }
 
@@ -1558,7 +1562,7 @@ function _stRenderHeatmap(expirations, weighted, spot) {
 
   const maxVal = Math.max(...Object.values(expirations)
     .flatMap(e => Array.isArray(e) ? e : (e.strikes ?? []))
-    .map(s => Math.abs(s.dex ?? 0)), 1);
+    .map(s => Math.abs(levelDex(s))), 1);
   const maxSum = Math.max(...weighted.map(s => Math.abs(s.netDex)), 1);
 
   const C_M = `rgb(${_ST_C_CALL.r},${_ST_C_CALL.g},${_ST_C_CALL.b})`;
@@ -1651,7 +1655,7 @@ function _stRenderHeatmap(expirations, weighted, spot) {
       const s = strikeMap[strike];
       ctx.fillStyle=_ST_C_BORDER; ctx.fillRect(x+1,y+2,CELL_W-2,ROW_H-4);
       if (s) {
-        const dex = (s.dex??0)*cfg.weight;
+        const dex = levelDex(s)*cfg.weight;
         const intensity = Math.min(Math.abs(dex)/maxVal,1);
         const c = dex>=0?_ST_C_CALL:_ST_C_PUT;
         ctx.fillStyle=`rgba(${c.r},${c.g},${c.b},${(intensity*0.8+0.1).toFixed(2)})`;
@@ -1666,7 +1670,7 @@ function _stRenderHeatmap(expirations, weighted, spot) {
   ctx.beginPath(); ctx.moveTo(0,sumY-4); ctx.lineTo(canvasW,sumY-4); ctx.stroke();
 
   // 합산 행
-  const weightedAsRaw = weighted.map(s=>({strike:s.strike,dex:s.netDex}));
+  const weightedAsRaw = weighted.map(s=>({strike:s.strike,level_dex:s.netDex}));
   const sumKl = _stExtractKeyLevels({strikes:weightedAsRaw,flip_strike:null},spot);
   ctx.fillStyle='rgba(255,255,255,0.03)'; ctx.fillRect(0,sumY,canvasW,SUM_H);
   allStrikes.forEach((strike,i) => {
@@ -1730,7 +1734,7 @@ function _stRenderEM(weighted, spot) {
 
   const strikes = weighted.map(s => ({
     strike: s.strike,
-    dex:    s.netDex,
+    level_dex: s.netDex,
     vanna:  s.vanna,
     gex:    s.gex,
     avg_iv: null,

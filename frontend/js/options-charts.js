@@ -1,5 +1,6 @@
 import { CF_API } from './config.js';
 import { createZoomState, attachZoomScroll } from './chart-zoom.js';
+import { levelDex } from './level-dex.js';
 
 export function linearRegressionSlope(rows) {
   const n  = rows.length;
@@ -596,7 +597,7 @@ export function renderDexTermStructure(expiryRows, options = {}) {
                 const d = ctx.raw;
                 if (!d?.label) return '';
                 const dir = d.y >= 0 ? '콜우세' : '풋우세';
-                return `${d.label}  DEX: ${d.y >= 0 ? '+' : ''}${d.y.toFixed(2)}B  ${dir}  (D-${d.x})`;
+                return `${d.label}  DEX: ${d.y >= 0 ? '+' : ''}${d.y.toFixed(2)}M주  ${dir}  (D-${d.x})`;
               },
             },
             filter(item) { return !!item.raw?.label; },
@@ -614,11 +615,11 @@ export function renderDexTermStructure(expiryRows, options = {}) {
           y: {
             min: yMin,
             max: yMax,
-            title: { display: true, text: 'DEX  ↑콜우세 / ↓풋우세', color: textColor, font: { size: 11 } },
+            title: { display: true, text: 'DEX (백만 주)  ↑콜우세 / ↓풋우세', color: textColor, font: { size: 11 } },
             ticks: {
               color: textColor,
               font: { size: 10 },
-              callback: v => (v > 0 ? '+' : '') + v.toFixed(1) + 'B',
+              callback: v => (v > 0 ? '+' : '') + v.toFixed(1) + 'M',
             },
             grid: {
               color: ctx => ctx.tick.value === 0 ? zeroColor : gridColor,
@@ -1682,7 +1683,7 @@ export function renderVannaDistChart(el, strikes, spot, opts = {}) {
   // ── 7. DEX 누적 + Vanna 누적 계산 ──────────────────────
   // DEX 누적 (부호 그대로)
   let _cumDexArr = 0;
-  const cumDexArr = sorted.map(s => { _cumDexArr += (s.dex ?? 0); return _cumDexArr; });
+  const cumDexArr = sorted.map(s => { _cumDexArr += levelDex(s); return _cumDexArr; });
   const maxAbsCumDex = Math.max(...cumDexArr.map(Math.abs), 1e-10);
   // -1 ~ +1 정규화 (부호 유지)
   const normCumDex = cumDexArr.map(v => v / maxAbsCumDex);
@@ -1696,7 +1697,7 @@ export function renderVannaDistChart(el, strikes, spot, opts = {}) {
   // ── 8. DEX Flip Zone (누적 DEX 부호 전환 지점) ──────────
   let cumDex = 0, dexFlip = null, prevDexSign = null;
   for (const s of sorted) {
-    cumDex += s.dex ?? 0;
+    cumDex += levelDex(s);
     const sign = cumDex >= 0 ? 1 : -1;
     if (prevDexSign !== null && sign !== prevDexSign) { dexFlip = s.strike; break; }
     prevDexSign = sign;
