@@ -78,6 +78,8 @@ export function buildExpirations(options, spot, {
       iv: 0, ivCount: 0,
       callOpen: 0, putOpen: 0, callIv: 0, callIvN: 0, putIv: 0, putIvN: 0,
       callBid: null, callAsk: null, putBid: null, putAsk: null, offHours: false,
+      // 옵션 점검 카드용: 정규장 밖 호가도 남긴다 (화면에서 '정규장 밖'으로 표시)
+      qCallBid: null, qCallAsk: null, qPutBid: null, qPutAsk: null, qOff: false,
     });
     const oiEff = oi > 0 ? oi : vol;
     if (type === 'C') { s.callOI += oiEff; s.callVolume += vol; s.callOpen += oi; s.callIv += o.iv; s.callIvN++; }
@@ -87,8 +89,11 @@ export function buildExpirations(options, spot, {
     //   시각을 알면 정규장 호가만 쓴다 (시각을 모르면 그대로 씀)
     if (o.bid > 0 && o.ask > 0 && o.ask >= o.bid) {
       const qMs = o.quote_ms ?? quoteMs;
-      if (qMs != null && !isRegularQuote(qMs)) s.offHours = true;
+      const off = qMs != null && !isRegularQuote(qMs);
+      if (off) s.offHours = true;
       else if (type === 'C') { s.callBid = o.bid; s.callAsk = o.ask; } else { s.putBid = o.bid; s.putAsk = o.ask; }
+      if (type === 'C') { s.qCallBid = o.bid; s.qCallAsk = o.ask; } else { s.qPutBid = o.bid; s.qPutAsk = o.ask; }
+      if (off) s.qOff = true;
     }
   }
 
@@ -111,6 +116,9 @@ export function buildExpirations(options, spot, {
         call_oi: s.callOpen, put_oi: s.putOpen,
         call_iv: s.callIvN ? +(s.callIv / s.callIvN).toFixed(4) : null,
         put_iv:  s.putIvN  ? +(s.putIv  / s.putIvN).toFixed(4)  : null,
+        // 옵션 점검 카드용 호가 (없으면 null). quote_off = 정규장 밖 호가가 섞임
+        call_bid: s.qCallBid, call_ask: s.qCallAsk, put_bid: s.qPutBid, put_ask: s.qPutAsk,
+        quote_off: s.qOff,
         dex:       calcDex(greeks.delta, callOI, putOI),
         level_dex: calcLevelDex(greeks.delta, callOI, putOI),
         gex:   netOI * greeks.gamma * 100 * spot / 1e6,
@@ -172,6 +180,8 @@ export function buildExpirations(options, spot, {
  */
 // 일별 종가 (판단 화면의 21일 실현변동성용). 실패하면 null — 조회 자체는 막지 않는다.
 export const LOOKUP_CLOSE_DAYS = 45;
+// 1년 실현변동성용 종가 개수 (수익률 252개 = 종가 253개). 숫자 배열로만 따로 보낸다
+export const LOOKUP_LONG_CLOSES = 253;
 async function defaultFetchCloses(symbol) {
   const d = await fetchChartData(symbol, 'D');
   return (d?.candles ?? []).map(c => ({ date: c.time, close: c.close, volume: c.volume ?? null }));
@@ -204,13 +214,15 @@ export async function lookupSymbolDex(rawSymbol, { fetchChain = fetchOptionChain
   }
 
   const expirations = buildExpirations(options, spot, { quoteMs: meta.updatedMs ?? null });
-  let closes = null;
+  let closes = null, closes1y = null;
   if (Object.keys(expirations).length && fetchCloses) {
     try {
-      const rows = (await fetchCloses(symbol)) ?? [];
-      closes = rows.filter(r => r?.close > 0 && r.date).slice(-LOOKUP_CLOSE_DAYS);
+      const rows = ((await fetchCloses(symbol)) ?? []).filter(r => r?.close > 0 && r.date);
+      closes = rows.slice(-LOOKUP_CLOSE_DAYS);
       if (!closes.length) closes = null;
-    } catch { closes = null; }
+      closes1y = rows.slice(-LOOKUP_LONG_CLOSES).map(r => r.close);
+      if (!closes1y.length) closes1y = null;
+    } catch { closes = null; closes1y = null; }
   }
   if (!Object.keys(expirations).length) {
     return { ok: false, status: 404, reason: 'no_options', symbol,
@@ -229,5 +241,6 @@ export async function lookupSymbolDex(rawSymbol, { fetchChain = fetchOptionChain
     strike_pct:      LOOKUP_STRIKE_PCT,
     expirations,
     closes,
+    closes_1y: closes1y,   // 최근 1년 종가 숫자만 (1년 실현변동성용)
   };
 }

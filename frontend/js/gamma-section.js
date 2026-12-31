@@ -2,7 +2,7 @@
 // gamma-section.js — 마켓 탭 '감마 분석 (SPX)' 섹션
 //
 // 판단 탭 지수(SPX 옵션을 SPY 단위로 바꿔 SPY와 합친 SPX+SPY)를 SPX 가격으로 보여 준다.
-//   1. 카드: 감마 양/음, IV 30일, 실현변동성 21일, IV − 실현
+//   1. 카드: 감마 양/음, IV 30일, 실현변동성 21일·1년, IV − 실현
 //   2. 감마 텀스트럭처: 0~60일 만기 전부 (만기가 지난 뒤 남는 감마는 전체 만기가 있어야 맞다)
 //   3. 행사가별 감마: 마켓 탭 만기 선택(Apply)을 따른다
 //   4. 가격별 GEX와 플립
@@ -12,6 +12,7 @@
 // ============================================
 import { analyze, buildLegs, strikeGamma, COMBO_SYMBOL } from './judge-engine.js';
 import { loadMarketContext, renderTermBlock, renderProfileBlock, stackLabels, textWidth } from './tabs/judge.js';
+import { fetchLongCloses } from './long-closes.js';
 export { stackLabels };
 
 const STRIKE_RANGE = 0.05;   // 행사가별 감마: 현재가 ±5%
@@ -61,16 +62,17 @@ export function setGammaExpiries(dates, st = _mkState) {
 
 // ── 조회 탭: 종목 하나의 감마 분석 (같은 그림, 종목 가격 단위) ─────
 //   t: 판단 엔진 모양 ticker (toJudgeTicker), ctxBase: loadMarketContext().ctxBase,
-//   closes: 종가 배열(숫자) | null, dataNote: 데이터 시각 설명
+//   closes: 종가 배열(숫자) | null, dataNote: 데이터 시각 설명, closesLong: 1년치 종가(숫자) | null
 const _lkState = _newState('lk', 'stock');
 _states.add(_lkState);
-export function renderStockGamma(el, t, ctxBase, closes, dataNote = '') {
+export function renderStockGamma(el, t, ctxBase, closes, dataNote = '', closesLong = null) {
   const st = _lkState;
   st.el = el;
   if (!el) return null;
   _bindPick(st);
   try {
-    const m = analyze(t, { ...ctxBase, nowMs: Date.now(), closes: closes?.length ? closes : null }, { withTerm: true });
+    const m = analyze(t, { ...ctxBase, nowMs: Date.now(), closes: closes?.length ? closes : null,
+      closesLong: closesLong?.length ? closesLong : null }, { withTerm: true });
     if (!m) throw new Error('감마 분석에 쓸 미결제약정이 부족합니다');
     st.mk = { idxTicker: t, combo: null, comboNote: null, date: null };
     st.m = m; st.ratio = 1; st.unit = t.symbol; st.dataNote = dataNote;
@@ -86,10 +88,11 @@ export function setStockGammaExpiries(dates) { setGammaExpiries(dates, _lkState)
 async function _load(st) {
   st.loading = true;
   try {
-    const mk = await loadMarketContext();
+    const [mk, spyLong] = await Promise.all([loadMarketContext(), fetchLongCloses('SPY')]);
     const t = mk?.idxTicker;
     if (!t) throw new Error('지수 옵션 데이터가 없습니다');
-    const m = analyze(t, { ...mk.ctxBase, nowMs: Date.now(), closes: mk.idxCloses?.length ? mk.idxCloses : null }, { withTerm: true });
+    const m = analyze(t, { ...mk.ctxBase, nowMs: Date.now(), closes: mk.idxCloses?.length ? mk.idxCloses : null,
+      closesLong: spyLong?.length ? spyLong : null }, { withTerm: true });
     if (!m) throw new Error('지수 분석에 쓸 미결제약정이 부족합니다');
     st.mk = mk; st.m = m;
     const isCombo = t.symbol === COMBO_SYMBOL && mk.combo?.ratio > 0;
@@ -149,14 +152,14 @@ function _render(st) {
         <div class="metric-sub">만기 보간 ATM IV</div>
       </div>
       <div class="metric">
-        <div class="metric-label">실현변동성 21일</div>
-        <div class="metric-value">${m.rv != null ? (m.rv * 100).toFixed(1) + '%' : '—'}</div>
-        <div class="metric-sub">${stock ? _esc(st.unit) : 'SPY'} 종가 기준</div>
+        <div class="metric-label">실현변동성 21일 · 1년</div>
+        <div class="metric-value">${_pct1(m.rv)} <span style="font-size:0.7em;color:var(--text2)">· ${_pct1(m.rv1y)}</span></div>
+        <div class="metric-sub">${stock ? _esc(st.unit) : 'SPY'} 종가 기준${m.rv1y == null ? ' · 1년치 종가 없음' : ''}</div>
       </div>
       <div class="metric">
-        <div class="metric-label">IV − 실현</div>
-        <div class="metric-value ${m.ivMinusRv == null ? '' : m.ivMinusRv >= 0 ? 'up' : 'down'}">${m.ivMinusRv != null ? `${m.ivMinusRv >= 0 ? '+' : ''}${(m.ivMinusRv * 100).toFixed(1)}pt` : '—'}</div>
-        <div class="metric-sub">${m.ivMinusRv == null ? '—' : m.ivMinusRv >= 0 ? 'IV가 실제 움직임보다 비쌈' : 'IV가 실제 움직임보다 쌈'}</div>
+        <div class="metric-label">IV − 실현 (21일)</div>
+        <div class="metric-value ${m.ivMinusRv == null ? '' : m.ivMinusRv >= 0 ? 'up' : 'down'}">${_pt(m.ivMinusRv)}</div>
+        <div class="metric-sub">${m.ivMinusRv == null ? '—' : m.ivMinusRv >= 0 ? 'IV가 실제 움직임보다 비쌈' : 'IV가 실제 움직임보다 쌈'}${m.ivMinusRv1y != null ? ` · 1년 기준 ${_pt(m.ivMinusRv1y)}` : ''}</div>
       </div>
     </div>
 
@@ -312,6 +315,8 @@ function _short(x) {
 }
 function _num(x) { return x == null ? '—' : (x >= 1000 ? Math.round(x).toLocaleString('en-US') : x >= 100 ? x.toFixed(1) : x.toFixed(2)); }
 function _px(x) { return x == null ? '—' : _num(x); }
+function _pct1(x) { return x == null ? '—' : `${(x * 100).toFixed(1)}%`; }
+function _pt(x) { return x == null ? '—' : `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}pt`; }
 function _esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
