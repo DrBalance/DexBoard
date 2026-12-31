@@ -298,6 +298,7 @@ function _renderRegime(m, moved = false) {
     ${m.iv90 != null ? _kv('IV 90일 / 30÷90', `${(m.iv90 * 100).toFixed(1)}% / ${m.ivRatio != null ? m.ivRatio.toFixed(2) : '—'}${m.ivRatio > JUDGE_THRESHOLDS.termInvert ? ' 역전' : ''}`, m.ivRatio > JUDGE_THRESHOLDS.termInvert ? 'jd-neg' : '') : ''}
     ${moved ? '' : _kv('실현변동성 21일', m.rv != null ? `${(m.rv * 100).toFixed(1)}%` : '—')}
     ${moved ? '' : _kv('IV − 실현', m.ivMinusRv != null ? `${m.ivMinusRv >= 0 ? '+' : ''}${(m.ivMinusRv * 100).toFixed(1)}pt` : '—', m.ivMinusRv == null ? '' : m.ivMinusRv >= 0 ? 'jd-pos' : 'jd-neg')}
+    ${!moved && m.rv1y != null ? _kv('실현변동성 1년 / IV − 1년', `${(m.rv1y * 100).toFixed(1)}% / ${m.ivMinusRv1y >= 0 ? '+' : ''}${(m.ivMinusRv1y * 100).toFixed(1)}pt`, m.ivMinusRv1y >= 0 ? 'jd-pos' : 'jd-neg') : ''}
     ${_kv('콜월 / 풋 OI 피크', `${m.callWall ? _px(m.callWall) : '—'} / ${m.putPeak ? _px(m.putPeak) : '—'}${m.symbol === COMBO_SYMBOL && _combo && (m.callWall || m.putPeak) ? `<span class="jd-muted"> (SPX ${m.callWall ? _int(m.callWall * _combo.ratio) : '—'} / ${m.putPeak ? _int(m.putPeak * _combo.ratio) : '—'})</span>` : ''}`)}
   </div>
   <div class="jd-hint">중립대 안에서는 크기를 줄이고, 종가가 중립대 밖에서 이틀 버티면 국면을 정합니다.</div>

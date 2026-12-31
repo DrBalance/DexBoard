@@ -50,6 +50,7 @@ export const JUDGE_THRESHOLDS = {
   vannaGatesMin:  2,      // 관문 2개 이상 통과 = 바나가 중요한 주
   charmFlowRatio: 0.25,   // 참 조건: 하루 참 흐름 ≥ 감마 흐름 × 0.25
   rvDays:         21,
+  rv1yDays:       252,    // 1년 실현변동성 (거래일 252일). 21일만 보면 최근 한 달이 조용하거나 시끄러울 때 판단이 쏠린다
 };
 
 // 일정 (미 동부 날짜). 판단 틀 문서의 "다가오는 일정"에서 옮김 — 새 일정은 여기에 추가
@@ -440,6 +441,9 @@ export function analyze(t, ctx, { withTerm = false } = {}) {
 
   const rv = realizedVol(ctx.closes);
   const ivMinusRv = (atmIv != null && rv != null) ? atmIv - rv : null;
+  // 1년 실현변동성: 긴 종가(ctx.closesLong)가 있으면 그것으로, 없으면 closes가 1년치일 때만
+  const rv1y = realizedVol(ctx.closesLong ?? ctx.closes, T.rv1yDays);
+  const ivMinusRv1y = (atmIv != null && rv1y != null) ? atmIv - rv1y : null;
 
   // 흐름 비교 ($M)
   const gammaFlow = dailyMovePct != null ? Math.abs(ex.gex) * dailyMovePct * 100 : null;  // 하루 1σ 움직임 때 헤지
@@ -473,7 +477,7 @@ export function analyze(t, ctx, { withTerm = false } = {}) {
     spot: S, flip, flipSide: fl.side, distPct, distBands, bandPct, position,
     gex: ex.gex, gross: ex.gross, gexNorm, gexSize,
     dex: ex.dex, vanna1: ex.vanna1, charm1d: ex.charm1d,
-    atmIv, refExpiry: ref?.expiry_date ?? null, rv, ivMinusRv,
+    atmIv, refExpiry: ref?.expiry_date ?? null, rv, ivMinusRv, rv1y, ivMinusRv1y,
     dailyMovePct, gammaFlow, ivShockPts, vannaFlow, skewRel,
     callWall, putPeak, nextExpiry: nearest, nextShare,
     minDte: Math.min(...t.expiries.map(e => e.dte ?? 999)),

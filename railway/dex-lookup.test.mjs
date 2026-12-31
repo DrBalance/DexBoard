@@ -146,6 +146,19 @@ await t('조회: 정상 응답에 spot·데이터 시각·만기 포함', async 
   assert.deepEqual(Object.keys(r.expirations), [d10]);
   assert.equal(r.closes.length, 45);               // 최근 45일만
   assert.equal(r.closes[44].close, 159);
+  assert.equal(r.closes_1y.length, 60);            // 1년치(253개)보다 적으면 있는 만큼, 숫자만
+  assert.equal(r.closes_1y[59], 159);
+});
+
+await t('조회: closes_1y는 최근 253개 종가 숫자 (45일 closes는 그대로)', async () => {
+  const r = await lookupSymbolDex('ABC', {
+    fetchChain: async () => ({ data: { current_price: SPOT, options: chain('ABC', [d10], [200]) }, _meta: {} }),
+    fetchCloses: async () => Array.from({ length: 365 }, (_, i) => ({ date: ymd(now - (365 - i) * DAY), close: 100 + i })),
+  });
+  assert.equal(r.closes.length, 45);
+  assert.equal(r.closes_1y.length, 253);
+  assert.equal(r.closes_1y[252], 464);
+  assert.equal(r.closes_1y[0], 212);
 });
 
 await t('조회: 종가를 못 받아도 조회는 성공 (closes = null)', async () => {
@@ -194,6 +207,20 @@ await t('조회: 캐시에 없음(204)·옵션 없음·공급자 오류를 구�
   assert.equal(err.reason, 'provider_error');
   assert.equal(err.status, 502);
   assert.match(err.error, /402/);
+});
+
+await t('옵션 점검 카드용 호가: 행사가별 콜·풋 매수·매도, 정규장 밖 호가도 남기고 quote_off 표시', () => {
+  const fri1100 = Date.parse('2026-12-18T16:00:00Z'), fri1700 = Date.parse('2026-12-18T22:00:00Z');
+  const rows = chain('XYZ', [d10], [200]).map(o => o.option.charAt(9) === 'C'
+    ? { ...o, bid: 1.9, ask: 2.1, quote_ms: fri1100 } : { ...o, bid: 2.8, ask: 3.2, quote_ms: fri1100 });
+  const s = buildExpirations(rows, SPOT)[d10].strikes[0];
+  assert.deepEqual([s.call_bid, s.call_ask, s.put_bid, s.put_ask, s.quote_off], [1.9, 2.1, 2.8, 3.2, false]);
+  const off = buildExpirations(rows.map(o => ({ ...o, quote_ms: fri1700 })), SPOT)[d10];
+  assert.equal(off.strikes[0].call_bid, 1.9);
+  assert.equal(off.strikes[0].quote_off, true);
+  assert.equal(off.atm_spread_status, 'off_hours');   // ATM 스프레드 판정은 예전처럼 정규장 호가만
+  const none = buildExpirations(chain('XYZ', [d10], [200]), SPOT)[d10].strikes[0];
+  assert.equal(none.call_bid, null);
 });
 
 console.log(`\n결과: ${pass} 통과, ${fail} 실패`);

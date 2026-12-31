@@ -12,6 +12,7 @@ import { CF_API } from '../config.js';
 import { createMarketView } from './market.js';
 import { renderStockScenario } from '../stock-scenario.js';
 import { renderIvStructure } from '../iv-structure.js';
+import { renderOptionCheck } from '../option-check.js';
 import { renderStockGamma, setStockGammaExpiries } from '../gamma-section.js';
 import { loadMarketContext } from './judge.js';
 import { toJudgeTicker } from './stock-judge.js';
@@ -178,6 +179,8 @@ export function initLookup() {
       _renderLookupGamma(lastBody, sym);
       const ivt = _el('lk-iv-title'); if (ivt) ivt.textContent = sym;
       renderIvStructure(_el('lk-iv'), lastBody, sym);
+      const oct = _el('lk-oc-title'); if (oct) oct.textContent = sym;
+      renderOptionCheck(_el('lk-oc'), lastBody, sym);
       renderStockScenario(_el('lk-scenario'), lastBody, sym);
     }
     if (lastBody?.stale && lastBody.refresh_error?.error) {
@@ -232,7 +235,8 @@ async function _renderLookupGamma(body, sym) {
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
   const base = mk?.ctxBase ?? makeContext({ nowMs: Date.now(), today, vixNow: null, vixHist: [] });
   const closes = (body.closes ?? []).map(r => r.close).filter(v => v > 0);
-  renderStockGamma(el, toJudgeTicker(sym, body.spot, body.expirations), base, closes, describeFreshness(body));
+  const long = (body.closes_1y ?? []).filter(v => v > 0);   // 예전 캐시 응답엔 없음 → 1년 칸만 비움
+  renderStockGamma(el, toJudgeTicker(sym, body.spot, body.expirations), base, closes, describeFreshness(body), long);
 }
 
 async function _lookup(raw, opts = {}) {
